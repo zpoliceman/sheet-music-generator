@@ -1,11 +1,11 @@
-# 弦页制谱 v1.0.4
+# 弦页制谱 v1.0.5
 
 弦页制谱把你提供的录音和 TXT 歌词整理成吉他伴奏六线谱与人声简谱。你可以在网页按小节试听右手弹法，然后保存整曲，导出 PDF 或整套 JPG。
 
 ## Windows 开始使用
 
-1. 从[正式发布页](https://github.com/zpoliceman/sheet-music-generator/releases/tag/v1.0.4)下载 `sheet-music-generator-v1.0.4-win64.zip` 并完整解压。根目录有 `弦页制谱.exe` 和 `程序` 文件夹。
-2. 根据[Windows 使用说明](程序/desktop/README.md)在 `程序` 文件夹内准备 Python、外部音频工具、模型及打印环境。公开包从空曲库开始。
+1. 从[正式发布页](https://github.com/zpoliceman/sheet-music-generator/releases/tag/v1.0.5)下载 `sheet-music-generator-v1.0.5-win64.zip` 并完整解压。根目录有 `弦页制谱.exe` 和 `程序` 文件夹。
+2. 根据[Windows 使用说明](程序/desktop/README.md)在 `程序` 文件夹内准备 Python、外部音频工具、模型及打印环境。本地模式使用 `-LocalOnly`。首次下载模型时请保持联网。
 3. 双击 `弦页制谱.exe`，选择自己的音源和歌词，点击“一键生成曲谱”。成功后在手型网页选择小节、试听并保存整曲。已有工程可按使用说明直接打开。
 
 ## 服务器出谱与 Windows 接收
@@ -24,4 +24,4 @@ pwsh -File .\接收乐谱.ps1 -Server my-score-host -RemoteDirectory "/path/to/p
 
 接收后双击 `全部乐谱.html`。同一首的吉他谱和人声谱各有一个固定入口，内容相同的文件直接复用。手型网页在下载区选择“当前已保存版本”后点“生成并下载”，可更新该曲已登记的本机吉他谱。
 
-[相对 v1.0.3 的完整变化](CHANGELOG.md) · [网页使用说明](程序/HTML/README.md)
+[各版本的变化](CHANGELOG.md) · [网页使用说明](程序/HTML/README.md)

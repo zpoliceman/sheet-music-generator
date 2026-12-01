@@ -3,6 +3,10 @@
 from copy import deepcopy
 from pathlib import Path
 import math
+import os
+import shutil
+import tempfile
+from urllib.request import urlopen
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from score_export import read_json, save_json, sha256, TempoMap
@@ -13,6 +17,27 @@ POLICY = {'version': 1, 'mode': 'source_timing_only', 'level_scales': [.5, 1., 2
           'notation_and_lyrics_used_to_infer_clock': False,
           'new_pitch_or_chord_decoder_called': False, 'unresolved_candidates_publishable': False}
 CHECKPOINT_SHA256 = '8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331'
+
+
+def ensure_beat_checkpoint(path):
+    if path.is_file():
+        if sha256(path) != CHECKPOINT_SHA256:
+            raise ValueError(f'节拍模型校验失败，请移走该文件后重试：{path}')
+        return
+    from beat_this.inference import CHECKPOINT_URL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix='.part', delete=False) as stream:
+            temporary = Path(stream.name)
+            with urlopen(f'{CHECKPOINT_URL}/final0.ckpt', timeout=90) as response:
+                shutil.copyfileobj(response, stream)
+        if sha256(temporary) != CHECKPOINT_SHA256:
+            raise ValueError('官方节拍模型下载不完整或校验失败，请重新运行。')
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def read_source_model(source, cache, existing=None):
@@ -46,8 +71,7 @@ def read_source_model(source, cache, existing=None):
         raise ValueError('原混音节拍模型版本不匹配')
     root = Path(__file__).resolve().parents[1]
     checkpoint = root / '.cache/torch/hub/checkpoints/beat_this-final0.ckpt'
-    if not checkpoint.is_file() or sha256(checkpoint) != CHECKPOINT_SHA256:
-        raise ValueError('本地节拍权重缺失／指纹不符')
+    ensure_beat_checkpoint(checkpoint)
     torch.set_num_threads(4)
     signal, rate = sf.read(source['path'], dtype='float32', always_2d=True)
     model = Audio2Frames(checkpoint_path=str(checkpoint), device='cuda' if torch.cuda.is_available() else 'cpu', float16=False)

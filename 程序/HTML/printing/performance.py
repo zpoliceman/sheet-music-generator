@@ -483,6 +483,8 @@ def html_document(project,form,bars,width,tempo,native=None):
 .sheet{{width:{width}mm;height:{height-.2}mm;padding:{TOP_MM:g}mm {SIDE_MM:g}mm {BOTTOM_MM:g}mm;break-after:page;display:flex;flex-direction:column}}.sheet:last-child{{break-after:auto}}
 main{{flex:1;min-height:0}} footer{{text-align:right;height:4mm;flex:none;font-size:7.5pt;color:#53605a}}h1{{font-size:19pt;margin:0 0 2mm}}
 .meta,.route{{font-size:9pt}}.route{{margin:2mm 0 3mm;font-weight:bold}}header{{display:flex;justify-content:space-between;align-items:center;padding:1mm 0;border-top:1.1pt solid #52685e;font-size:10pt}}header small,.exit{{font-size:8pt}}.exit a{{color:inherit;text-decoration:none}}.exit span{{display:inline-block}} .exit{{text-align:right;margin:0 .8mm .4mm}}.exit i{{font-style:normal}}.volta{{display:inline-block;min-width:9mm;border-top:1pt solid;border-left:1pt solid;padding-left:1mm;margin-right:2mm}}.unit{{break-inside:avoid;margin-bottom:.5mm}}svg text{{font-family:"Microsoft YaHei",sans-serif}}.grips{{display:flex;gap:1mm}}.grip{{width:6.7%;height:auto}}'''
+    # Use unhinted SVG metrics for lyrics, as for notation numerals.
+    css+='svg text[data-lyric]{text-rendering:geometricPrecision}'
     css+='.take{font-weight:bold;font-size:8pt;color:#304d41;padding:1mm 0 0 1mm}'
     css+=f'#units{{width:{width-2*SIDE_MM}mm}}'
     css+='.staffrow{display:grid;align-items:start}.staffrow>div{min-width:0}.unit{margin-bottom:.3mm}header{padding:.65mm 0}'

@@ -10,9 +10,9 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("弦页制谱")]
 [assembly: System.Reflection.AssemblyProduct("弦页制谱")]
-[assembly: System.Reflection.AssemblyVersion("1.0.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.4.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("v1.0.4")]
+[assembly: System.Reflection.AssemblyVersion("1.0.5.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.5.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("v1.0.5")]
 
 namespace SheetMusicDesktop
 {
@@ -86,7 +86,7 @@ namespace SheetMusicDesktop
             root = projectRoot;
             stateFolder = Path.Combine(root, "test_outputs", "desktop");
             settingsFile = Path.Combine(stateFolder, "settings.json");
-            Text = "弦页 · 本地制谱 v1.0.4";
+            Text = "弦页 · 本地制谱 v1.0.5";
             Name = "SheetMusicMainWindow";
             Font = new Font("Microsoft YaHei UI", 10F);
             BackColor = Color.FromArgb(245, 247, 248);

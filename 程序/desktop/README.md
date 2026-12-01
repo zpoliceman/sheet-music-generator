@@ -1,4 +1,4 @@
-# 弦页制谱 v1.0.4 使用说明
+# 弦页制谱 v1.0.5 使用说明
 
 
 发布日期：2026-12-02。适用于64位Windows桌面程序。
@@ -7,65 +7,81 @@
 
 ## 1. 下载哪些文件
 
-打开 [v1.0.4 发布页](https://github.com/zpoliceman/sheet-music-generator/releases/tag/v1.0.4)，展开 Assets（附件）。
+打开 [v1.0.5 发布页](https://github.com/zpoliceman/sheet-music-generator/releases/tag/v1.0.5)，展开 Assets（附件）。
 
 | 文件 | 用途 |
 | --- | --- |
-| `sheet-music-generator-v1.0.4-win64.zip` | 建议下载。包含已编译EXE、同版项目源码和说明；解压到你有写入权限的文件夹。 |
-| `xianye-v1.0.4-win64.exe` | 单独的桌面入口。已经准备好v1.0.4项目及环境时使用，放到项目根目录，可重命名为`弦页制谱.exe`。 |
-| `desktop-guide-v1.0.4-zh-CN.md` | 本说明的独立副本，可在GitHub或文本编辑器中阅读。 |
+| `sheet-music-generator-v1.0.5-win64.zip` | 建议下载。包含已编译EXE、同版项目源码和说明；解压到你有写入权限的文件夹。 |
+| `xianye-v1.0.5-win64.exe` | 单独的桌面入口。已经准备好v1.0.5项目及环境时使用，放到项目根目录，可重命名为`弦页制谱.exe`。 |
+| `desktop-guide-v1.0.5-zh-CN.md` | 本说明的独立副本，可在GitHub或文本编辑器中阅读。 |
 | `SHA256SUMS.txt` | 上述三个附件的SHA-256摘要，用于核对下载文件是否完整。 |
 | GitHub提供的`Source code` | 纯源码存档，没有已编译EXE；需要另下载EXE或自行编译。 |
 
 完整解压后，EXE 与“程序”文件夹放在同一层。组合包提供源码、桌面程序和说明。模型及运行环境另行安装。
 
-从 v1.0.3 升级时，建议解压到新目录，保留可用的旧安装和自己的数据。v1.0.3 的 tools、desktop、HTML 位于根目录；v1.0.4 将它们集中在“程序”文件夹。外部模型与第三方工具现在也按下表放在“程序”下。已有 Python 虚拟环境内嵌安装路径，在新位置应重新创建。备份的音源、歌词和工程保留在你选择的位置。
+从 v1.0.3 升级时，建议解压到新目录，保留可用的旧安装和自己的数据。v1.0.3 的 tools、desktop、HTML 位于根目录；从 v1.0.4 起将它们集中在“程序”文件夹。外部模型与第三方工具现在也按下表放在“程序”下。已有 Python 虚拟环境内嵌安装路径，在新位置应重新创建。备份的音源、歌词和工程保留在你选择的位置。
 
 ## 2. 首次准备环境
 
-完整制谱需要64位Windows、Python 3.11、PowerShell、支持CUDA的NVIDIA显卡及匹配驱动。CUDA是NVIDIA显卡运行本项目模型所用的计算平台。桌面窗口依赖.NET Framework 4.8；PDF／JPG导出需要默认位置安装的Google Chrome和微软雅黑字体。只有CPU或其他品牌显卡的完整流程尚未验证，本版没有给出最低显存或处理时间保证。
+以下步骤适用于 64 位 Windows。安装 Python 3.11、Git、PowerShell 7.3 或更高版本、.NET Framework 4.8、默认路径的 Google Chrome 和微软雅黑字体。完整识别需要支持 CUDA 12.8 的 NVIDIA 显卡和驱动。首次运行需联网下载模型。只有 CPU、其他品牌显卡及全新 Linux 安装的完整流程尚未实测。
 
-在解压目录里打开 PowerShell 7，先执行 `Set-Location -LiteralPath .\程序`。本节所有相对路径均从“程序”文件夹开始。先创建主Python环境，再安装依赖：
-
-```powershell
-py -3.11 -m venv .venv-gpu
-.\.venv-gpu\Scripts\python.exe -m pip install torch==2.7.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu128
-.\.venv-gpu\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv-gpu\Scripts\python.exe -B tools/initialize_workspace.py
-```
-
-第二条命令安装CUDA 12.8版PyTorch，显卡驱动需要支持该版本。最后一条命令创建空白复核配置，保留已有配置。如果某条命令报错，先处理该条错误，再继续后面的步骤。
-
-接着准备外部工具和模型：
-
-| 依赖 | 项目中的位置与要求 |
-| --- | --- |
-| FFmpeg音频工具 | 将`ffmpeg.exe`和`ffprobe.exe`放在`.tools/ffmpeg/任意版本/bin/`。桌面后台会查找该目录；使用命令行入口时还需把该目录加入当前终端的`PATH`。 |
-| NCM解码工具 | 将`ncmdump.exe`放在`.tools/ncmdump/`。当前音频检查入口即使输入MP3也会检查它。 |
-| [ROSVOT旋律识别项目](https://github.com/RickyL-2000/ROSVOT) | 代码放`third_party/ROSVOT/`。当前接入提交为`3c8332b`；按上游说明准备ROSVOT、RWBD、RMVPE权重及配置，使其位于`checkpoints/rosvot/`、`checkpoints/rwbd/`、`checkpoints/rmvpe/`。官方权重摘要见`config/rosvot_weights.json`。 |
-| [TIFA歌词对齐项目](https://github.com/openvpi/TIFA) | 代码放`third_party/TIFA/`，当前接入提交为`614a277`。按上游说明准备TIFA-1.0-ST模型及配置，放入`.cache/tifa/model/TIFA-1.0-ST/`，其中应有`model.pt`。 |
-
-Demucs人声分离、Whisper语音识别和节拍模型首次运行时还可能下载文件，因此首次使用需要联网并预留模型与中间音频的磁盘空间。模型和第三方工具的获取、许可及安装要求以各自项目说明为准。
-
-器乐声部分析使用 Basic Pitch 的 ONNX 模型。在“程序”文件夹内安装项目隔离的模型包：
+在完整解压后的目录打开 PowerShell，按顺序在同一窗口执行以下命令。若单独安装了便携版 Python 3.11，可事先将环境变量 `SCORE_PYTHON311` 设为其解释器的完整路径。
 
 ```powershell
-.\.venv-gpu\Scripts\python.exe -m pip install --no-deps --target .\data\tools\basic_pitch_runtime basic-pitch==0.4.0
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+Set-Location -LiteralPath .\程序
+$q = (Get-Location).Path
+if ($env:SCORE_PYTHON311) {
+    & $env:SCORE_PYTHON311 -m venv .venv-gpu
+} else {
+    py -3.11 -m venv .venv-gpu
+}
+$py = Join-Path $q '.venv-gpu/Scripts/python.exe'
+& $py -m pip install torch==2.7.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu128
+& $py -m pip install -r requirements.txt
+& $py -B tools/initialize_workspace.py
+& $py -m pip install --no-deps --target ./data/tools/basic_pitch_runtime basic-pitch==0.4.0
 ```
 
-接着安装网页编辑与打印所需的独立环境。
+下面使用 `程序/downloads` 暂存四个上游压缩包。也可先用浏览器从下面的地址下载到该目录，按代码中的文件名保存。ROSVOT 的 Google Drive 大文件可能需要在浏览器确认下载。安装命令会校验其归档和每个模型文件。FFmpeg 的发布站会更新，命令要求解压后能够找到 ffmpeg.exe 和 ffprobe.exe。[ROSVOT 官方下载说明](https://github.com/RickyL-2000/ROSVOT) · [TIFA 官方模型](https://github.com/openvpi/TIFA/releases/tag/v1.0.0)
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\HTML\准备环境.ps1
+$dl = Join-Path $q 'downloads'
+New-Item -ItemType Directory -Force $dl | Out-Null
+function Get-Archive($name, $url, $sha) {
+    $path = Join-Path $dl $name
+    if (-not (Test-Path -LiteralPath $path)) { Invoke-WebRequest $url -OutFile $path }
+    if ($sha -and (Get-FileHash -LiteralPath $path).Hash -ne $sha) { throw "下载文件校验失败，请重新下载 $path" }
+}
+$model = Get-Content -Raw ./config/rosvot_weights.json | ConvertFrom-Json
+Get-Archive 'rosvot.zip' 'https://drive.usercontent.google.com/download?id=1JNtNT37KiLq9uFQqHk7JFs-3trxd3bRh&export=download&confirm=t' $model.download.sha256
+Get-Archive 'tifa.zip' 'https://github.com/openvpi/TIFA/releases/download/v1.0.0/TIFA-1.0-ST.zip' '6da6832cd2cb981aae1ccc2d9330f8f7c085ce7977d1eb13bff63531d038a88b'
+Get-Archive 'ffmpeg.zip' 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' ''
+Get-Archive 'ncm.zip' 'https://github.com/taurusxin/ncmdump/releases/download/1.5.1/ncmdump-1.5.1-windows-amd64.zip' 'bb849221c06b8fdbff42aefb86baea9c07256568658d80f4be72a39a2a1632dc'
+New-Item -ItemType Directory -Force ./third_party | Out-Null
+git clone --quiet https://github.com/RickyL-2000/ROSVOT.git ./third_party/ROSVOT
+git -C ./third_party/ROSVOT checkout --quiet 3c8332bf43adae35f6e4d64971862f2f6139b310
+git clone --quiet https://github.com/openvpi/TIFA.git ./third_party/TIFA
+git -C ./third_party/TIFA checkout --quiet 614a277d2580efe5e4b84faf4c34753dbc5a062c
+Expand-Archive "$dl/rosvot.zip" ./third_party/ROSVOT
+foreach ($f in $model.files) {
+    if ((Get-FileHash -LiteralPath (Join-Path $q $f.path)).Hash -ne $f.sha256) { throw "旋律模型校验失败 $($f.path)" }
+}
+Expand-Archive "$dl/tifa.zip" ./.cache/tifa/model
+Expand-Archive "$dl/ffmpeg.zip" ./.tools/ffmpeg
+Expand-Archive "$dl/ncm.zip" ./.tools/ncmdump
+foreach ($tool in 'ffmpeg.exe','ffprobe.exe','ncmdump.exe') {
+    if (-not (Get-ChildItem ./.tools -Recurse -File -Filter $tool)) { throw "缺少音频工具 $tool" }
+}
+& './HTML/准备环境.ps1' -LocalOnly
 ```
 
-这个脚本会安装`HTML/.venv/`环境、准备网页分享工具并检查打印环境。即使只用桌面入口，导出仍依赖其中的打印环境。
-
-上述步骤依据当前工程依赖整理，**尚未在全新电脑完成从零安装验证**。安装Python依赖成功不等于模型权重、外部代码和打印环境已经齐全；若程序提示缺少文件，应按它给出的具体路径补齐。
+看到 `printing_ready: true` 后，返回上一级目录，打开“弦页制谱.exe”。首次制谱时，程序按需下载人声分离、语音识别和节拍模型。节拍模型 `beat_this-final0.ckpt` 的 SHA-256 为 `8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331`。电脑需对解压目录有写入权限。有公网分享需求时，可再次运行不带 `-LocalOnly` 的网页准备脚本。
 
 ## 3. 生成一首歌曲
 
-1. 双击项目根目录的`弦页制谱.exe`，窗口标题应包含`v1.0.4`。
+1. 双击项目根目录的`弦页制谱.exe`，窗口标题应包含`v1.0.5`。
 2. 选择音源，支持MP3、NCM、FLAC、WAV和M4A。准备音质清楚的完整歌曲；当前流程以五分钟以内的歌曲为范围。
 3. 选择对应的TXT歌词文件，使用UTF-8编码的纯歌词文本。LRC是带时间戳的歌词格式，不能当作音源；你可以将歌词正文另存为TXT后选择。
 4. 选择曲谱保存文件夹和格式：`PDF + 整套 JPG`、`PDF`或`整套 JPG`。要生成后直接保存成品，勾选“生成后自动导出”。
@@ -80,7 +96,7 @@ FLAC、WAV等已经可读的音源保持原采样率和声道，不重复进行�
 
 网页提供55种4/4拍右手候选，包括分解、合拨和扫弦。先选择需要调整的起止小节，再选择手型与音符时值，预览谱面并试听；没有选择修改的范围沿用原谱。
 
-修改完成后，**先在网页点击“保存并生成整曲”**。随后回到桌面窗口，点击“刷新版本”，选中刚保存的版本，再点击“一键导出曲谱”。只预览或试听而没有保存的改动，不会成为桌面可导出的版本。每次导出另建子文件夹；你可以通过窗口的打开文件夹按钮查看结果。
+修改完成后，**先在网页点击“保存并生成整曲”**。随后回到桌面窗口，点击“刷新版本”，选中刚保存的版本，再点击“一键导出曲谱”。只预览或试听而没有保存的改动，不会成为桌面可导出的版本。桌面导出会另建子文件夹；你可以通过窗口的打开文件夹按钮查看结果。
 
 ## 5. 取消、继续与重新打开
 
@@ -108,7 +124,7 @@ FLAC、WAV等已经可读的音源保持原采样率和声道，不重复进行�
 
 **窗口提示缺少`.venv-gpu`、`HTML/.venv`或`model.pt`。** 主Python环境、打印环境或模型还未准备好。根据提示的路径找到第2节对应步骤补齐；反复点击生成不会补装这些文件。
 
-**Windows提示未知发布者。** 此EXE未附数字签名。先确认它来自本仓库v1.0.4页面，并用下方命令核对下载文件；不要通过关闭系统防护来解决来源不明文件的问题。
+**Windows提示未知发布者。** 此EXE未附数字签名。先确认它来自本仓库v1.0.5页面，并用下方命令核对下载文件；不要通过关闭系统防护来解决来源不明文件的问题。
 
 **网页没有打开，或旧网页地址失效。** 本机手型网页由任务启动的服务提供，地址中的端口可能变化。回到桌面程序，从最近任务重新打开，并使用窗口提供的编辑入口。
 
@@ -119,7 +135,7 @@ FLAC、WAV等已经可读的音源保持原采样率和声道，不重复进行�
 在下载目录打开PowerShell，可检查某个附件的SHA-256摘要，并与`SHA256SUMS.txt`同名行逐字核对：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\sheet-music-generator-v1.0.4-win64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\sheet-music-generator-v1.0.5-win64.zip
 ```
 
 ## 8. 单独打开右手网页
