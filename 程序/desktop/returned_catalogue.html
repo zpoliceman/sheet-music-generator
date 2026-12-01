@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>全部乐谱 · 弦页制谱</title>
+<style>
+:root{color-scheme:light;--ink:#172b2b;--mute:#506564;--line:#d5ded9;--accent:#145b53}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f7f8f4;font:16px/1.55 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+main{max-width:880px;margin:auto;padding:54px 30px 66px}header{border-top:4px solid var(--accent);padding-top:22px}
+h1{font:700 clamp(32px,5vw,46px)/1.15 "Songti SC",SimSun,serif;margin:0 0 12px}p{margin:0;color:var(--mute)}
+.tools{margin:28px 0 18px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px}
+label{display:flex;align-items:center;gap:10px;font-weight:600}input{font:inherit;background:#fff;border:1px solid #9cafaa;border-radius:5px;padding:8px 12px;color:var(--ink);width:18em;max-width:100%}
+#count{color:var(--mute);white-space:nowrap;font-size:14px}table{width:100%;border-spacing:0;border-collapse:collapse;table-layout:fixed}
+th{text-align:left;font-size:13px;letter-spacing:.05em;font-weight:500;color:var(--mute);border-bottom:2px solid var(--line);padding:8px 6px}
+th:first-child{width:55%}th:not(:first-child),td:not(:first-child){text-align:center}
+td{padding:12px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+.song{font-size:17px;font-weight:600;overflow-wrap:anywhere}.artist{display:block;font-size:13px;color:var(--mute);margin-top:2px}
+a{display:inline-block;color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:.2em;padding:4px}
+a:focus-visible,input:focus-visible{outline:3px solid #b06c24;outline-offset:3px}a:hover{color:#082e2c}tr:hover td{background:#eef3ef}
+#empty{padding:20px 6px}
+@media(max-width:540px){main{padding:24px 12px 46px}.tools{gap:6px;flex-wrap:wrap}input{width:12em}.song{font-size:15px}td{padding:11px 2px}th:first-child{width:48%}a{font-size:14px}}
+</style>
+<main><header><h1>全部乐谱</h1><p><a href="成品乐谱/服务器回传/查阅.html">查看服务器最近传回的乐谱</a></p><p><a href="maintained/20261127_全库逐段验收/查阅.html">查看本轮各首的参考谱、反复走法与对照图</a></p></header>
+<div class="tools"><label>找歌 <input type="search" id="search" placeholder="输入歌名或歌手" autocomplete="off"></label><label><input type="checkbox" id="referenceBatch" style="width:auto">只看有参考谱的 6 首</label><span id="count" role="status">共 0 首</span></div>
+<table aria-label="乐谱列表"><thead><tr><th scope="col">歌名与歌手</th><th scope="col">吉他伴奏谱</th><th scope="col">人声简谱</th></tr></thead><tbody></tbody></table><p id="empty" hidden>没有找到这首歌。可以只输入歌名中的一两个字。</p></main>
+<script>
+const songs = Array.from(document.querySelectorAll('tbody tr'));
+
+function openLatestScores() {
+  const requested = new URLSearchParams(location.search);
+  for (const row of songs) {
+    const key = row.dataset.scoreKey;
+    const links = row.querySelectorAll('td a');
+    for (const [i, link] of links.entries()) {
+      const part = i === 0 ? 'guitar' : 'vocal';
+      if (requested.get('song') === key && requested.get('part') === part) {
+        location.replace(link.href);
+        return;
+      }
+      // A click in a tab left open before delivery reads the current on-disk index.
+      const lookup = new URL(location.href);
+      lookup.search = new URLSearchParams({song: key, part}).toString();
+      lookup.hash = '';
+      link.href = lookup.href;
+    }
+  }
+}
+openLatestScores();
+
+const search = document.querySelector('#search');
+function filterSongs() {
+  const terms = search.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  let visible = 0;
+  for (const row of songs) {
+    row.hidden = (document.querySelector('#referenceBatch').checked && row.dataset.referenceBatch !== 'yes') || !terms.every(term => row.dataset.search.includes(term));
+    if (!row.hidden) visible++;
+  }
+  document.querySelector('#count').textContent = (terms.length || document.querySelector('#referenceBatch').checked) ? '找到 ' + visible + ' 首' : '共 ' + songs.length + ' 首';
+  document.querySelector('#empty').hidden = visible !== 0;
+}
+search.addEventListener('input', filterSongs);
+document.querySelector('#referenceBatch').addEventListener('change', filterSongs);
+</script></html>
