@@ -18,6 +18,8 @@ def house_number(n):
 
 def four_bar_form(form, bars, capos):
     """房子后面的各遍若确实还有相同的伴奏，允许把它们印在共用段最后。"""
+    if form.get('reconciled_harmony_digest'):
+        return form
     blocks=form['blocks']
     remainder=sum(b['length'] for b in blocks)%4
     if not remainder:

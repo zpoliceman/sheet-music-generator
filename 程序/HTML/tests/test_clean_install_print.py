@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,18 +12,19 @@ from HTML.printing import performance
 class WindowsPrintSpacing(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'Windows Chrome and Microsoft YaHei')
     def test_adjacent_lyrics_fit_without_changing_font_size(self):
-        program = Path(sys.prefix).parent
-        python = program / 'HTML/.venv/Scripts/python.exe'
+        from platform_runtime import CHROME, PRINT_PYTHON
+        python = PRINT_PYTHON
         if not python.is_file():
             self.skipTest('Install the local print environment to run the browser check.')
         staff = ('<svg width="200" height="60" viewBox="0 0 400 120">'
                  '<g font-size="26.00372279" text-anchor="middle">'
                  '<text x="50" y="60" data-lyric="1">字</text>'
                  '<text x="78.8" y="60" data-lyric="2">符</text></g></svg>')
-        with patch.object(performance, 'four_bar_form', return_value={}), patch.object(
+        with patch.object(performance, 'four_bar_form', return_value={'measures': []}), patch.object(
                 performance, 'content', return_value=([staff], [], [], [])):
-            html = performance.html_document({'accepted_vocal_project': {'title':'sample'}},
-                                             {}, [], 210, '100', native=[])[0]
+            project = {'accepted_vocal_project': {'title': 'sample'},
+                       'arrangements': {'guitar': {}}, 'shared_analysis': {}}
+            html = performance.html_document(project, {}, [], 210, '100', native=[])[0]
         probe = """
 from pathlib import Path
 import sys
@@ -44,7 +44,6 @@ with sync_playwright() as p:
     browser.close()
 assert 26 < width < 26.01 and gap >= -0.3, (width,gap,mode)
 """
-        from platform_runtime import CHROME
         with tempfile.TemporaryDirectory() as d:
             source = Path(d) / 'synthetic.html'
             source.write_text(html, encoding='utf-8')

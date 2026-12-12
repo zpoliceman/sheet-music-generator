@@ -32,6 +32,15 @@ def text_width(text, size):
     return float(font(float(size)).getlength(text or ''))
 
 
+@lru_cache(maxsize=8192)
+def lyric_extents(text, size):
+    """Return glyph ink relative to the advance's start, including letters such as j."""
+    face=font(float(size))
+    advance=float(face.getlength(text))
+    left,_,right,_=face.getbbox(text)
+    return advance,min(0.,left),max(advance,right)
+
+
 @lru_cache(maxsize=128)
 def bold_font(size):
     return ImageFont.truetype(str(font_path(True)),max(1,round(size)))
@@ -107,6 +116,9 @@ def warp(element,mx,my=lambda y:y,tab=False):
         elif kind in ('polygon','polyline'):
             values=list(map(float,re.findall(r'[-+]?[\d.]+',e.get('points',''))))
             e.set('points',' '.join(f'{mx(x):g},{my(y):g}' for x,y in zip(values[::2],values[1::2])))
+    if tab and result.find(".//*[@data-technique-id]") is not None:
+        from guitar_technique_notation import reanchor_techniques
+        reanchor_techniques(result)
     return result
 
 
@@ -120,6 +132,8 @@ def chart_key(chart):
 
 
 def original_parts(source):
+    from guitar_repeat_variants import block_variants, svg_variant_addresses, variant_address
+
     plan=json.loads((source/'guitar/repeat_plan.json').read_text(encoding='utf-8'))
     units=[];charts={};markers=[];source_hashes={}
     for index,block in enumerate(plan['blocks'],1):
@@ -127,6 +141,8 @@ def original_parts(source):
         raw=path.read_bytes();source_hashes[str(path)]=hashlib.sha256(raw).hexdigest()
         root=ET.fromstring(raw)
         wrapper=next(g for g in root if g.get('class')=='repeat-block')
+        if svg_variant_addresses(wrapper) != Counter(map(variant_address, block_variants(plan, block))):
+            raise ValueError(f'共用块 {block["id"]} 的六线谱变奏缺失或遍次不符。')
         body=next(g for g in wrapper if g.tag==NS+'g' and g.get('transform','').startswith('translate'))
         columns=[e for e in body if e.tag==NS+'svg' and e.get('data-vocal-pass')=='1']
         tabs=[e for e in body if e.get('data-shared-tab')=='true']
@@ -157,6 +173,7 @@ def original_parts(source):
                         charts.setdefault(key,{'node':deepcopy(e),'name':e.find(NS+'text').text,'center':center})
                         alt_charts.append({'key':key,'old_x':center+offset,'node':e})
                 variants.append({'tab':alt_tab,'offset':offset,'charts':alt_charts,'pass':int(alt.get('data-repeat-variant-pass')),'source_measure':int(alt.get('data-variant-source-measure'))})
+            variants.sort(key=lambda v: v['pass'])
             units.append({'number':number,'left':left,'voices':voices,'tab':tab,'charts':diagrams,'extras':extras,'block':block,'variants':variants})
         for e in wrapper:
             if e.get('class')=='repeat-print-symbol':

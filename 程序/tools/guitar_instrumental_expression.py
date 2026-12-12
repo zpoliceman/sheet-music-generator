@@ -140,6 +140,14 @@ def derive_expression(shared,vocal,guitar,settings):
         'softened_fill_ids':softened,'rest_tick_intervals':[list(r) for r in ranges],
         'source_note_count':len(originals),'result_note_count':len(notes),
         'normal_note_count':sum(not instrumental(shared,n) for n in guitar['notes'])}
+    if guitar.get('configuration', {}).get('instrumental_rhythm_version') == 2:
+        from instrumental_rhythm_v2 import stabilize_instrumental_rhythm_v2
+        project = {'shared_analysis': shared, 'accepted_vocal_project': vocal, 'arrangements': {'guitar': result},
+                   'instrumental_rhythm_rest_intervals': ranges}
+        stabilize_instrumental_rhythm_v2(project)
+        result = project['arrangements']['guitar']
+        report['instrumental_rhythm_v2'] = project['instrumental_rhythm_v2']
+        report['result_note_count'] = len(result['notes'])
     return result,report
 
 
@@ -228,7 +236,8 @@ def validate_expression(shared,vocal,guitar,replay=False):
             errors.append('instrumental_expression_deterministic_music_changed')
         for field in LEDGERS:
             if fingerprint(base.get(field))!=fingerprint(guitar.get(field)):errors.append('instrumental_expression_source_ledger_changed:'+field)
-        for field in ('capo_fret','capo_segments','maximum_fret','tuning_midi','instrumental_register_policy','structure_policy'):
+        for field in ('capo_fret','capo_segments','maximum_fret','tuning_midi','instrumental_register_policy','structure_policy',
+                      'instrumental_rhythm_version'):
             if fingerprint(base['configuration'].get(field))!=fingerprint(guitar['configuration'].get(field)):
                 errors.append('instrumental_expression_configuration_changed:'+field)
         errors.extend(validate_playability(guitar,SongClock(vocal))['errors'])

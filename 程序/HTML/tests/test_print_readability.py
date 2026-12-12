@@ -1,7 +1,7 @@
 import unittest
 from xml.etree import ElementTree as ET
 
-from HTML.printing.performance import chart_half_width, diagram, fit_row, grip_changes, row_charts
+from HTML.printing.performance import chart_half_width, diagram, fit_row, grip_changes, grip_windows, row_charts
 
 class IsolatedPrintVariants(unittest.TestCase):
     def test_chord_labels_hand_positions_and_picking_density(self):
@@ -12,10 +12,10 @@ class IsolatedPrintVariants(unittest.TestCase):
         # Fresh in-memory measures for every subtest. No editable project is opened.
         shapes = [
             ('C', {'1':0,'2':1,'3':0,'4':2,'5':3}, None),
-            ('F#m7', {'1':2,'2':2,'3':2,'4':2,'5':4,'6':2}, [6,1,2]),
-            ('E♭maj7/G', {'1':7,'2':8,'3':7,'4':9}, None),
-            ('Dsus4/A', {'1':3,'2':3,'3':2,'4':0,'5':0}, None),
-            ('Cadd9/E', {'1':10,'2':12,'3':12,'4':14,'5':10}, None)]
+            ('F#m7', {'1':2,'2':2,'3':2,'4':2,'5':4,'6':2}, [1,6,2]),
+            ('Bmaj7/F♯', {'1':2,'2':4,'3':3,'4':4,'5':2,'6':2}, [1,6,2]),
+            ('G7sus4', {'1':3,'2':3,'3':5,'4':3,'5':5,'6':3}, [1,6,3]),
+            ('E♭m', {'1':6,'2':7,'3':8,'4':8,'5':6}, [1,5,6])]
         for name,frets,barre in shapes:
             for spacing in (480,240,120):
                 with self.subTest(shape=name,spacing=spacing):
@@ -26,7 +26,7 @@ class IsolatedPrintVariants(unittest.TestCase):
                     form=dict(measures=[bar],align_staff_ends=True)
                     block=dict(name='',starts=[0],length=1)
                     bars=[dict(start_tick=0,end_tick=1920,meter=[4,4])]
-                    changes=grip_changes(form)
+                    changes=grip_changes(form, bars, grip_windows(form, bars, {}))
                     fit=fit_row(block,0,1,form,bars,[Instrumental()],changes,360,flexible=True)
                     self.assertIsNotNone(fit)
                     end,inset,tail,_,cols,width=fit

@@ -26,7 +26,7 @@ def band_evidence(feature, start, end, low, high):
 
 
 # 局部时序与弱证据通用修复：新增实际分析音区相对能量限权，并把低音根音可信度单独处理。
-def quality_window(features, start, end, weights):
+def quality_window(features, start, end, weights, *, keep_acc=None):
     evidence = {name: band_evidence(f, start + .03, end, 48, 84) for name, f in features.items() if name != 'bass'}
     reference = max((evidence[name]['pitch_mass'] for name in ('accompaniment', 'other') if name in evidence), default=0.)
     if reference <= POLICY['minimum_absolute_pitch_energy']:
@@ -43,10 +43,13 @@ def quality_window(features, start, end, weights):
         if good:
             active[name] = weights[name]
     chromas = {name: r['chroma'] for name, r in evidence.items()}
-    if active:
-        amount = sum(active.values())
-        mixture = sum(active[name] * chromas[name] for name in active) / amount
-        mid = sum(active[name] * band_evidence(features[name], start + .03, end, 48, 72)['chroma'] for name in active) / amount
+    from harmonic_drum_adaptive import chroma_weights
+    active_weights = chroma_weights(active, keep_acc)
+    if active_weights:
+        amount = sum(active_weights.values())
+        mixture = sum(active_weights[name] * chromas[name] for name in active_weights) / amount
+        mid = sum(active_weights[name] * band_evidence(features[name], start + .03, end, 48, 72)['chroma']
+                  for name in active_weights) / amount
     else:
         # 局部时序与弱证据通用修复：新增无有效音高时使用零证据，不能凭一个固定other回退伪造投票。
         mixture, mid = np.zeros(12), np.zeros(12)
@@ -61,4 +64,4 @@ def quality_window(features, start, end, weights):
         audit['bass'] = {k: v for k, v in b.items() if k != 'chroma'}
         audit['bass'].update(active=bool(good), rms=energies['bass'], rms_floor=rms_floor,
                             reason='effective_bass_supported' if good else 'weak_bass_not_normalized_as_truth')
-    return chromas, energies, active, mixture, mid, bass, audit
+    return chromas, energies, active_weights, mixture, mid, bass, audit

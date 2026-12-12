@@ -288,7 +288,17 @@ def with_performing_edition(generate_score):
         if (not getattr(args,'edited_project',None) and not getattr(args,'right_hand_plan',None)
                 and (output/'project.json').is_file()):
             from guitar_performing_score import install
-            if install(output):
+            path = output / 'project.json'
+            project = read_json(path)
+            guitar = project.get('arrangements', {}).get('guitar')
+            if not guitar:
+                return result
+            rhythm = guitar.get('instrumental_expression', {}).get('report', {}).get('instrumental_rhythm_v2')
+            restore_expression_report = rhythm and 'instrumental_rhythm_v2' not in project
+            if restore_expression_report:
+                project['instrumental_rhythm_v2'] = rhythm
+                save_json(path, project)
+            if install(output) or restore_expression_report:
                 from delivery_manifest import base_exporter, write_manifest
                 write_manifest(output,exporter=base_exporter(read_json(output/'manifest.json')))
         return result
@@ -642,6 +652,10 @@ def generate(args):
             # 原声覆盖与选音归属通用修复：修改，新源质量重建启用独立伴奏覆盖检查。
             # shared=analyze(binding,vocal,work/'features',harmonic_quality=2 if source_meter_enabled else 1)
             shared=analyze(binding,vocal,work/'features',harmonic_quality=3 if source_meter_enabled else 1)
+        if args.shared_analysis and shared['timing'] == vocal['timing'] and shared['statistics'] == vocal['statistics']:
+            from harmonic_drum_adaptive import refresh_shared
+            shared=refresh_shared(shared,vocal,(Path(args.shared_analysis).parent/'features',work/'features'),
+                                  extract_missing_to=work/'features')
         save_json(work/'shared_analysis.json',shared)
         # 尾段原声局部补证：新增所有首次来源的器乐／织体共同约束，弱起音恢复不得在已证实尾响内重新发明攻击。
         if vocal.get('first_source_meter_correction'):
@@ -1019,6 +1033,9 @@ def generate(args):
             raise ValueError('器乐表现来源缓存必须位于项目分析目录。')
         if fresh_music and not args.edited_project:
             arrangements['guitar']['configuration']['instrumental_clarity_lyric_guard_version']=1
+            if right_hand_plan is None:
+                # Bound in the expression seed so every source replay runs the same rhythm pass.
+                arrangements['guitar']['configuration']['instrumental_rhythm_version'] = 2
         seed={'shared_analysis':deepcopy(shared),'accepted_vocal_project':deepcopy(vocal),'arrangements':deepcopy(arrangements)}
         if args.edited_project and fingerprint(read_json(args.edited_project)['arrangements']['guitar'])==fingerprint(arrangements['guitar']):
             expression_source=Path(args.edited_project).resolve()
@@ -1119,6 +1136,8 @@ def generate(args):
         staged=source_revision_input(shared,vocal,arrangements,None,Path(args.analysis_dir))
         from revise_guitar_patterns import revise
         result=revise(staged,output,Path(args.analysis_dir)/'features')
+        from instrumental_finalization_v2 import finish_generated_file
+        finish_generated_file(output/'project.json', args.analysis_dir)
         from export_timing_revision import export_revision
         result['artifacts']=export_revision(output/'project.json',output,
             instruments=('vocal','guitar','piano') if 'piano' in arrangements else ('vocal','guitar'))
@@ -1126,7 +1145,7 @@ def generate(args):
             from draft_music_review import stamp_draft,annotate_delivery
             final_project=read_json(output/'project.json');stamp_draft(final_project,draft_issues)
             save_json(output/'project.json',final_project);annotate_delivery(output)
-        # 示例曲清单遗漏修复：最终工程及页面写完后，再记录逐小节导出的全部实际文件。
+        # 最终工程及页面写完后，再记录逐小节导出的全部实际文件。
         from delivery_manifest import write_manifest
         write_manifest(output,exporter='variable_measure_timeline')
         if args.report:save_json(args.report,result)
@@ -1145,7 +1164,8 @@ def generate(args):
         accepted=read_json(args.edited_project);source_folder=Path(args.edited_project).resolve().parent
         if accepted['accepted_vocal_project']==vocal and (source_folder/'audio/vocals_aligned.wav').is_file():preserve_vocals_from=source_folder
     result=export_all(output,shared,vocal,arrangements,preserve_piano_from=preserve_piano_from,
-        fold_repeats=fold_repeats_enabled,preserve_vocals_from=preserve_vocals_from)
+        fold_repeats=fold_repeats_enabled,preserve_vocals_from=preserve_vocals_from,
+        final_guitar_analysis_dir=feature_work if fresh_music and not args.edited_project else None)
     # 旧工程功能自动升级与三曲器乐表现统一：新增能力清单与迁移记录到顶层，原音符账本格式保持。
     result['project_feature_upgrade']=feature_upgrade
     # 原声覆盖与选音归属通用修复：新增实际源覆盖验收结果，和文件／指法校验分开登记。

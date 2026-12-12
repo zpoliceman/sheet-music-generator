@@ -10,7 +10,9 @@ import re
 
 from accompaniment_arrange import TUNING, grip_info
 from accompaniment_analysis import chord_name
+from approved_guitar_grips import approved_fingering
 from guitar_capo import capo_at
+from guitar_performance_actions import outside_intervals, validate_effective_bindings
 from guitar_grip_library import common_grips, fret_map
 from guitar_section_patterns import fingerprint, ordinary, _editable_bars, _subtract_ranges
 from guitar_variable_repeat import measure_timeline, guitar_shared_view
@@ -111,7 +113,13 @@ def _scope_view(project):
         else:
             blocks.append({'id': f"vocal_section_{len(blocks)+1:03}", 'measures': [row['number']],
                            'start_tick': row['start_tick'], 'end_tick': row['end_tick']})
-    eligible, exceptions = _editable_bars(planning, blocks)
+    published = project.get('printed_default_source')
+    if published:
+        eligible = set(published['eligible'])
+        exceptions = [{'measure': r['number'], 'reason':'preserve_published_performance'}
+                      for r in rows if r['number'] not in eligible]
+    else:
+        eligible, exceptions = _editable_bars(planning, blocks)
     return rows, blocks, eligible, exceptions
 
 
@@ -161,18 +169,34 @@ def _tokens(choice):
             for e in choice['template']['events']]
 
 
-def _shape(chord, capo, tokens, old, tick, alternatives=False):
+def _shape(chord, capo, tokens, old, tick, alternatives=False, *, library_version=2):
     # 4/4可选右手与实时谱面试听：新增原指型优先、常用完整指型及有限低品搜索；不替换指定弦。
+    if 'default_frets' in chord:
+        from approved_guitar_grips import require_printed
+        f = {str(s): v for s, v in chord['default_frets'].items() if v >= 0}
+        row = require_printed(chord['default_shape'], [(s, f.get(str(s), -1)) for s in range(6, 0, -1)], '谱上')
+        info = approved_fingering(row) if row is not None else grip_info({int(s): v for s, v in f.items()})
+        shape = {**info, 'frets': f, 'capo': capo, 'shape_name': chord['default_shape'],
+                 'sounding_name': chord['name'], 'source':'published_default_grip', 'simplified':False}
+        basses = [s for s in (6,5,4) if str(s) in f and (TUNING[s]+capo+f[str(s)])%12 == chord['bass_pc']]
+        bass = max(basses, default=None)
+        for token in tokens:
+            if token=='UH' and not {'1','3'}.issubset(f):
+                raise ValueError('要从一弦向三弦上扫，但这个按法的一弦或三弦不发声。')
+            strings = _strings(token, shape, bass)
+            if token in ('DA','DL','UH') and len(strings)<2:
+                raise ValueError('这次扫弦至少要扫响两根弦，这个按法在指定范围内能响的弦不够。')
+        return [(shape,bass)] if alternatives else (shape,bass)
     pcs = set(chord['pitch_classes']) | {int(chord['bass_pc'])}
     required = {int(s) for token in tokens for s in token.split('+') if s.isdigit()}
     if 'UH' in tokens:
-        required |= {1, 2, 3}
+        required |= {1, 3}
     sweep = any(t in ('DA', 'DL', 'UH') for t in tokens)
     fixed = old.get('configuration', {}).get('song_grips_version') == 1
     candidates = []
     seen = set()
 
-    def consider(frets, rank, source):
+    def consider(frets, rank, source, row=None):
         frets = {int(s): int(f) for s, f in frets.items() if f is not None and int(f) >= 0}
         identity = tuple(sorted(frets.items()))
         if identity in seen or not required.issubset(frets) or any(f > 12 for f in frets.values()):
@@ -189,23 +213,33 @@ def _shape(chord, capo, tokens, old, tick, alternatives=False):
         if any('B' in t for t in tokens) and not basses:
             return
         bass = max(basses, default=max(frets))
-        if sweep and (max(frets) < 4 or (not fixed and set(frets) != set(range(min(frets), max(frets) + 1)))):
-            return
-        if 'UH' in tokens and not {1, 2, 3}.issubset(frets):
+        if sweep and (max(frets) < 4 or len(frets) < 2):
             return
         if 'B2' in tokens and not any(s != bass and s >= 4 for s in frets):
             return
-        info = grip_info(frets)
+        info = approved_fingering(row) if row is not None else grip_info(frets)
         if info is None:
             return
         positive = [f for f in frets.values() if f]
         cost = (rank, max(positive, default=0) > 4, max(positive, default=0), sum(positive))
         candidates.append((cost, {'frets': {str(s): f for s, f in frets.items()},
-            'fingers': info['fingers'], 'position': 1 if max(positive, default=0) <= 4 else min(positive),
+            'fingers': info['fingers'], 'position': max(1, info['position']),
             'barre': info['barre'], 'finger_count': info['finger_count'], 'capo': capo,
-            'shape_name': chord_name(chord['root_pc']-capo, chord['quality'], chord['bass_pc']-capo, chord.get('key', {'fifths':0})),
+            'shape_name': row['和弦名'] if row else chord_name(chord['root_pc']-capo, chord['quality'], chord['bass_pc']-capo, chord.get('key', {'fifths':0})),
             'sounding_name': chord.get('name', ''),
             'source': source, 'simplified': False}, bass))
+
+    from approved_guitar_grips import approved
+    personal = approved()
+    if personal is not None:
+        from guitar_full_grips import diagram_name
+        key = ((chord['root_pc'] - capo) % 12, chord['quality'], (chord['bass_pc'] - capo) % 12)
+        for entry in personal.get(key, {}).values():
+            consider(fret_map(entry), entry['priority'], 'approved_personal_grip', entry)
+        if not candidates:
+            raise ValueError(diagram_name(chord, capo, True) + ' 在已选指型库里没有能弹出指定弦组的按法。')
+        choices = [(shape, bass) for cost, shape, bass in sorted(candidates, key=lambda item: item[0])]
+        return choices if alternatives else choices[0]
 
     if fixed:
         from guitar_full_grips import song_grip, diagram_name
@@ -213,6 +247,10 @@ def _shape(chord, capo, tokens, old, tick, alternatives=False):
                                bool(old['configuration'].get('compact_song_grips'))))
         if frets:
             consider(frets, 0, 'common_song_grip')
+        if not candidates and library_version>=2:
+            for entry in common_grips(chord['root_pc'],chord['quality'],chord['bass_pc'],capo,library_version):
+                if entry.get('approved_for_bound_grip_conflict'):
+                    consider(fret_map(entry), 1, 'reviewed_common_grip')
         if not candidates:
             raise ValueError(chord['name']+' 的常用指型无法弹出指定弦，请调整右手弦序。')
         _, shape, bass = candidates[0]
@@ -222,7 +260,7 @@ def _shape(chord, capo, tokens, old, tick, alternatives=False):
     for d in old.get('fingering_diagrams', []):
         if d['start_tick'] <= tick < d['end_tick']:
             consider(d.get('frets', {}), 0, 'retained_source_grip')
-    for entry in common_grips(int(chord['root_pc']), chord['quality'], int(chord['bass_pc']), capo):
+    for entry in common_grips(int(chord['root_pc']), chord['quality'], int(chord['bass_pc']), capo, library_version):
         consider(fret_map(entry), 1, 'common_open_grip_for_explicit_selection')
     if not candidates or alternatives:
         for bass in (6, 5, 4):
@@ -265,19 +303,74 @@ def _shape(chord, capo, tokens, old, tick, alternatives=False):
 
 def _strings(token, shape, bass):
     # 4/4可选右手与实时谱面试听：新增同刻合拨与方向性弦组；一记扫弦每弦只经过一次。
-    frets = {int(s): f for s, f in shape['frets'].items()}
+    frets = {int(s): f for s, f in shape['frets'].items() if f >= 0}
     if token in ('-', '空'):
         return []
     if token in ('DA', 'DL', 'UH'):
-        return sorted(frets, reverse=True) if token == 'DA' else sorted(frets, reverse=True)[:2] if token == 'DL' else [1, 2, 3]
+        if token == 'UH':
+            return [s for s in (1, 2, 3) if s in frets]
+        descending = sorted(frets, reverse=True)
+        return descending if token == 'DA' else descending[:2]
     result = []
     for part in token.split('+'):
         string = (bass if part == 'B' else next((s for s in sorted(frets, reverse=True) if s >= 4 and s != bass), None)
                   if part == 'B2' else int(part))
-        if string not in frets or string in result:
-            raise ValueError('指定弦未在当前指型内，或同一动作重复拨同一根弦：' + token)
+        if string not in frets:
+            if part == 'B2':
+                if bass in (4, 5, 6):
+                    raise ValueError(f'要换另一根低音弦，但这个按法的低音弦只有{_string_name(bass)}能响。')
+                raise ValueError('要拨另一根低音弦，但这个按法没有可用的低音弦。')
+            if part == 'B':
+                raise ValueError('要拨和弦指定的低音，但这个按法的四、五、六弦上没有这个音。')
+            raise ValueError(f'要拨{_string_name(string)}，但这个按法的{_string_name(string)}标了 ×。')
+        if string in result:
+            raise ValueError(f'这次合拨的两个音都落在{_string_name(string)}，无法同时拨出。')
         result.append(string)
     return result
+
+
+def _string_name(number):
+    return '一二三四五六'[number-1] + '弦'
+
+
+class ChordSelectionError(ValueError):
+    def __init__(self, messages):
+        self.messages = messages
+        super().__init__('\n'.join(messages))
+
+
+def _score_bar(project, number):
+    source = project.get('printed_default_source')
+    return source['printed'][number-1] if source else number
+
+
+def _location_text(bar, beat, chord, also=()):
+    label = f'第{bar}小节' if bar else '弱起小节'
+    if beat is not None:
+        label += f'第{int(beat)}拍后半拍' if beat % 1 == .5 else f'第{beat:g}拍'
+    if chord:
+        label += f'（{chord}）'
+    if also:
+        label += '〔与所选第' + '、'.join(map(str, sorted(also))) + '小节共用〕'
+    return label
+
+
+def hand_conflict_message(project, rows, tick, reason):
+    row = next((r for r in rows if r['start_tick'] <= tick < r['end_tick']), None)
+    descriptions = {
+        'complete_grip_position_rate':'两副指型之间没有足够的换把时间。',
+        'guitar_position_change_too_fast':'两副指型之间没有足够的换把时间。',
+        'overlapping_sustained_string_frets':'上一音还要继续响，同一根弦已经要换品。',
+        'same_string_overlap':'上一音还要继续响，这根弦已经要再拨一次。',
+        'sustained_note_outside_planned_hand_position':'手要移到下一把位，上一个音却还要继续按住。',
+        'guitar_hand_span_or_fingers':'这一拍的几个音，左手无法同时按住。',
+        'full_grip_not_coverable':'左手无法同时按住新指型和仍在响的音。'}
+    explanation = descriptions.get(reason, '这处的按弦或延音无法按所选弹法完成。')
+    if row is None:
+        return explanation
+    chord = next((h for h in guitar_shared_view(project)['harmony'] if h['start_tick'] <= tick < h['end_tick']), {})
+    bar = _score_bar(project, row['number']) - int(rows[0]['pickup'])
+    return _location_text(bar, 1+(tick-row['start_tick'])/480, chord.get('default_shape') or chord.get('name')) + '：' + explanation
 
 
 def _release_notes(guitar, harmony, intervals, new_action_ids):
@@ -326,6 +419,33 @@ def _replace_selected_shape(guitar, chart, shape, bass, new_action_ids, harmony,
     return trial
 
 
+def _prepare_shift(guitar, vocal, failure, new_action_ids):
+    """为确实不可达的换把收束新拨的余音，保留所有起音和旧谱音符。"""
+    from accompaniment_analysis import SongClock
+    from guitar_grip_policy import grip_position_path
+    if failure.get('reason') != 'complete_grip_position_rate':
+        return None
+    tick = failure['tick']
+    ending = [n for n in guitar['notes'] if n['end_tick'] == tick and n['fret'] > 0
+              and n.get('selection_action_id') in new_action_ids]
+    if not ending:
+        return None
+    clock = SongClock(vocal)
+    ids = {n['id'] for n in ending}
+    # 至多用末音的一半、且不超过 150 毫秒换把，先试一个品位的移动时间。
+    limit = min(.15, (clock.seconds(tick) - max(clock.seconds(n['start_tick']) for n in ending)) / 2)
+    for seconds in sorted({min(limit, distance / 24) for distance in range(1, 5)}):
+        release = max(tick - 119, max(n['start_tick'] for n in ending) + 120, int(clock.tick(clock.seconds(tick) - seconds)))
+        if release >= tick:
+            continue
+        trial = {**guitar, 'notes': [{**n, 'end_tick': release} if n['id'] in ids else n for n in guitar['notes']]}
+        result = grip_position_path(trial, vocal)
+        if result['valid'] or result.get('tick', -1) > tick:
+            return trial, result, {'reason':'release_before_position_shift', 'tick':tick,
+                'release_tick':release, 'note_ids':sorted(ids)}
+    return None
+
+
 def _handover(guitar, vocal, harmony, intervals, new_action_ids, budget=48):
     # 4/4可选右手与实时谱面试听：新增全曲持握前瞻及有限局部配音搜索，不以截短旧音或换右手型解决衔接。
     from guitar_grip_policy import grip_position_path
@@ -333,12 +453,19 @@ def _handover(guitar, vocal, harmony, intervals, new_action_ids, budget=48):
     while not check['valid'] and attempts<budget:
         tick=check.get('tick')
         if tick is None:break
+        preparation = (_prepare_shift(current, vocal, check, new_action_ids)
+                       if current['configuration'].get('right_hand_shift_release') == 1 else None)
+        if preparation:
+            current, check, edit = preparation
+            edits.append(edit)
+            continue
         nearby=[d for d in current['fingering_diagrams'] if d.get('choice_tokens') and d['start_tick']<=tick and d['end_tick']>=tick-1920]
         nearby.sort(key=lambda d:(d['start_tick']>=tick,abs(d['end_tick']-tick)))
         progress=None
         for chart in nearby[:3]:
             chord=next(h for h in harmony if h['id']==chart['chord_id'])
-            choices=_shape(chord,chart['capo'],chart['choice_tokens'],current,chart['start_tick'],alternatives=True)
+            choices=_shape(chord,chart['capo'],chart['choice_tokens'],current,chart['start_tick'],alternatives=True,
+                           library_version=current['configuration'].get('right_hand_grip_library',1))
             change=capo_at(current,tick)-capo_at(current,max(0,tick-1))
             # 4/4可选右手与实时谱面试听：新增变调夹边界优先试可提前到达的相对手位，持握限制本身不变。
             if chart['end_tick']<=tick and change>0:
@@ -364,7 +491,7 @@ def _handover(guitar, vocal, harmony, intervals, new_action_ids, budget=48):
                     'failure':{k:v for k,v in check.items() if k!='positions'} if not check['valid'] else None}
 
 
-def compile_selection(project, plan):
+def compile_selection(project, plan, *, shift_preparation=True, library_version=2):
     # 4/4可选右手与实时谱面试听：新增唯一音乐编译器；预览、另存和验收均使用同一拍位规则。
     scope=_scope_view(project) if plan is not None else None
     normalized = normalize_plan(plan, project, scope)
@@ -378,8 +505,17 @@ def compile_selection(project, plan):
     if normalized.get('ranges'):
         assignments = range_assignments(normalized['ranges'], rows)
     selected = {m for b, choice in assignments if choice for m in b['measures'] if m in eligible}
+    requested = selected.copy()
+    if project.get('printed_default_source'):
+        from printed_guitar_baseline import shared_choices
+        assignments, selected = shared_choices(project['printed_default_source'], rows, assignments, eligible)
     if normalized.get('ranges'):
+        before_boundary = selected
         selected, exceptions = protect_range_boundaries(project, rows, selected, exceptions)
+        if project.get('printed_default_source'):
+            printed = project['printed_default_source']['printed']
+            unavailable = {printed[m-1] for m in before_boundary - selected}
+            selected = {m for m in selected if printed[m-1] not in unavailable}
     if not selected:
         raise ValueError('所选范围没有可修改的完整4/4演唱小节；器乐、真实停顿和过渡小节已保留')
     intervals = [(r['start_tick'], r['end_tick']) for r in rows if r['number'] in selected]
@@ -390,6 +526,33 @@ def compile_selection(project, plan):
     regions = _subtract_ranges(original.get('notation_regions', []), intervals)
     harmony = guitar_shared_view(project)['harmony']
     actions, sections, shape_cache = [], [], {}
+    failures = {}
+    failed_shapes = {}
+    offset = int(rows[0]['pickup'])
+
+    def record_failure(number, chord, tick, reason):
+        printed = _score_bar(project, number)
+        name = chord.get('default_shape') or chord.get('name')
+        key = (printed, name, reason)
+        beat = 1 + (tick - rows[number-1]['start_tick']) / 480 if tick is not None else None
+        entry = failures.setdefault(key, [beat, set()])
+        if beat is not None and (entry[0] is None or beat < entry[0]):
+            entry[0] = beat
+        if printed not in requested and number in requested:
+            entry[1].add(number-offset)
+
+    def choose_shape(chord, capo, used, tick):
+        key = (chord['id'], capo, tuple(used))
+        if key in failed_shapes:
+            raise ValueError(failed_shapes[key])
+        if key not in shape_cache:
+            try:
+                shape_cache[key] = _shape(chord, capo, used, original, tick, library_version=library_version)
+            except ValueError as exc:
+                failed_shapes[key] = str(exc)
+                raise
+        return shape_cache[key]
+
     generation = fingerprint([original['notes'], normalized])[:16]
     for block, choice in assignments:
         if not choice:
@@ -410,13 +573,20 @@ def compile_selection(project, plan):
                     token = tokens[i]
                     chord = next((h for h in harmony if h['start_tick'] <= tick < h['end_tick'] and h.get('name') != 'N.C.'), None)
                     if chord is None:
-                        raise ValueError('第' + str(number) + '小节缺少已确认和弦，不能填入右手型')
+                        record_failure(number, {}, tick, '这拍没有已确认的和弦，无法安排拨弦。')
+                        continue
                     capo = capo_at(original, tick)
-                    key = (chord['id'], capo, tuple(tokens))
-                    if key not in shape_cache:
-                        shape_cache[key] = _shape(chord, capo, tokens, original, tick)
-                    shape, bass = shape_cache[key]
-                    strings = _strings(token, shape, bass)
+                    used = [token] if 'default_frets' in chord else tokens
+                    try:
+                        shape, bass = choose_shape(chord, capo, used, tick)
+                    except ValueError as exc:
+                        record_failure(number, chord, tick if 'default_frets' in chord else None, str(exc))
+                        continue
+                    try:
+                        strings = _strings(token, shape, bass)
+                    except ValueError as exc:
+                        record_failure(number, chord, tick, str(exc))
+                        continue
                     identity = f"choice_{generation}_{number}_{tick-start}"
                     kind = ('stop' if choice['silence'] == 'stop' else 'air' if token == '空' else 'hold') if not strings else 'strum' if token in ('DA', 'DL', 'UH') else 'pinch' if len(strings) > 1 else 'pluck'
                     # 多区间右手配置与网页完整成品：保留旧动作时长，区间末尾仅截断占时，不制造区间外新拨弦。
@@ -445,14 +615,22 @@ def compile_selection(project, plan):
                 a, b = max(start, chord['start_tick']), min(end, chord['end_tick'])
                 if a >= b or chord.get('name') == 'N.C.':
                     continue
-                key = (chord['id'], capo_at(original, a), tuple(tokens))
-                if key not in shape_cache:
-                    shape_cache[key] = _shape(chord, key[1], tokens, original, a)
-                shape = shape_cache[key][0]
+                used = [] if 'default_frets' in chord else tokens
+                try:
+                    shape, _ = choose_shape(chord, capo_at(original, a), used, a)
+                except ValueError as exc:
+                    record_failure(number, chord, None, str(exc))
+                    continue
                 diagrams.append({**deepcopy(shape), 'id': f'choice_grip_{number}_{a}', 'start_tick': a, 'end_tick': b,
-                                 'chord_id': chord['id'], 'choice_tokens':tokens, 'reason': 'explicit_selection_actual_grip'})
+                                 'chord_id': chord['id'], 'choice_tokens':used, 'reason': 'explicit_selection_actual_grip'})
             regions.append({'id': f'choice_region_{number}', 'start_tick': start, 'end_tick': end,
                             'mode': 'chord_grip', 'section': 'vocal', 'reason': 'explicit_selection'})
+    if failures:
+        messages = []
+        for (bar, chord, reason), (beat, also) in sorted(
+                failures.items(), key=lambda item: (item[0][0], item[1][0] or 0)):
+            messages.append(_location_text(bar-offset, beat, chord, also) + '：' + reason)
+        raise ChordSelectionError(messages)
     actions.sort(key=lambda e: e['start_tick'])
     # 4/4可选右手与实时谱面试听：新增逐弦余音，连续可改小节内延续；和弦释放、同弦再拨或显式制音才结束。
     selected_rows = [r for r in rows if r['number'] in selected]
@@ -477,12 +655,40 @@ def compile_selection(project, plan):
     prior = {k: guitar.pop(k) for k in stale if k in guitar}
     guitar['configuration'].pop('stable_vocal_patterns', None)
     guitar['configuration']['right_hand_selection'] = deepcopy(POLICY)
-    retained_actions = [deepcopy(e) for e in original.get('selected_pattern_actions', [])
-                        if not any(a <= e['start_tick'] < b for a,b in intervals)]
+    if library_version>=2:
+        guitar['configuration']['right_hand_grip_library']=library_version
+    if shift_preparation:
+        guitar['configuration']['right_hand_shift_release'] = 1
+    retained_actions = outside_intervals(guitar.get('selected_pattern_actions', []), intervals)
     guitar.update(notes=sorted(notes, key=lambda n: (n['start_tick'], n['string'], n['id'])),
         fingering_diagrams=sorted(diagrams, key=lambda d: d['start_tick']), notation_regions=sorted(regions, key=lambda d: d['start_tick']),
         selected_pattern_actions=sorted(retained_actions+actions, key=lambda e:e['start_tick']), readable_harmony=deepcopy(harmony))
-    kept = [deepcopy(e) for e in original.get('attack_events', []) if not any(a <= e['start_tick'] < b for a, b in intervals)]
+    if 'default_pattern_actions' in original:
+        guitar['default_pattern_actions'] = outside_intervals(guitar['default_pattern_actions'], intervals, selected)
+    if 'instrumental_techniques' in original:
+        times = {n['id']: n['start_tick'] for n in original['notes']}
+        if any(t.get(k) not in times for t in original['instrumental_techniques']
+               for k in ('from_note_id', 'to_note_id')):
+            raise ValueError('手选来源中的技巧引用了不存在的音符')
+        guitar['instrumental_techniques'] = [
+            t for t in guitar['instrumental_techniques']
+            if not any(i in removed or any(a <= times[i] < b for a, b in intervals)
+                       for i in (t['from_note_id'], t['to_note_id']))]
+    attacks = original.get('attack_events', [])
+    printed = project.get('printed_default_source', {})
+    if printed and not printed.get('binding_version') and not has_selection(project):
+        from printed_guitar_baseline import legacy_editor_attacks
+        attacks = legacy_editor_attacks(original, rows, printed['printed'])
+    kept = [deepcopy(e) for e in attacks if not any(a <= e['start_tick'] < b for a, b in intervals)]
+    # Early unprinted sources recorded an onset without individual string IDs.
+    if any('note_ids' not in e for e in kept):
+        from collections import defaultdict
+        onsets = defaultdict(list)
+        for n in guitar['notes']:
+            onsets[n['start_tick']].append(n['id'])
+        for e in kept:
+            e.setdefault('note_ids', onsets[e['start_tick']])
+        kept = [e for e in kept if e['note_ids']]
     guitar['attack_events'] = sorted(kept + [deepcopy(e) for e in actions if e['note_ids']], key=lambda e: e['start_tick'])
     # 4/4可选右手与实时谱面试听：新增实际持握搜索后重新建立攻击引用，预览与保存使用相同最终配音。
     new_action_ids={e['id'] for e in actions}
@@ -490,9 +696,14 @@ def compile_selection(project, plan):
     if normalized.get('ranges'):
         _release_notes(guitar, harmony, intervals, new_action_ids)
     guitar,handover=_handover(guitar,project['accepted_vocal_project'],harmony,intervals,new_action_ids)
+    if project.get('printed_default_source') and handover['valid']:
+        from guitar_grip_policy import grip_position_path
+        current_path=grip_position_path(guitar,project['accepted_vocal_project'])
+        guitar['hand_positions']=current_path['positions']
     revised['arrangements']['guitar']=guitar
     guitar['attack_events']=sorted(kept+[deepcopy(e) for e in guitar['selected_pattern_actions']
         if e['id'] in new_action_ids and e['note_ids']],key=lambda e:e['start_tick'])
+    validate_effective_bindings(guitar)
     guitar['selection_provenance'] = {'prior_certifications': prior, 'source_notes_sha256': fingerprint(original['notes'])}
     if original.get('applied_picking_reviews'):
         from reviewed_guitar_picking import verified_reviews
@@ -500,9 +711,11 @@ def compile_selection(project, plan):
             r['key'] for r in verified_reviews(project)
             if not any(a < r['end_tick'] and b > r['start_tick'] for a,b in intervals)]
     # 4/4可选右手与实时谱面试听：新增旧余音结束的纯记谱投影；原音符和MIDI／音频结束时间完整保持。
+    shift_ids = {nid for edit in handover['edits'] if edit['reason'] == 'release_before_position_shift'
+                 for nid in edit['note_ids']}
     guitar['natural_release_notation']=[{'note_id':n['id'],'actual_end_tick':n['end_tick'],
         'notation_end_tick':((n['end_tick']+119)//120)*120}
-        for n in guitar['notes'] if n['id'] in protected_ids and n['start_tick']%120==0 and n['end_tick']%120
+        for n in guitar['notes'] if (n['id'] in protected_ids or n['id'] in shift_ids) and n['start_tick']%120==0 and n['end_tick']%120
         and n['end_tick']-n['start_tick']>=120]
     top = ('vocal_pattern_revision', 'guitar_readability_revision', 'guitar_register_revision', 'guitar_readability_acceptance',
            'guitar_source_bass_acceptance', 'section_pattern_acceptance', 'guitar_score_layout')
@@ -544,15 +757,25 @@ def legacy_source(project):
 
 def assess_selection(project, baseline=None):
     # 4/4可选右手与实时谱面试听：新增由绑定父工程独立重建动作与实音，旧通过标记不能覆盖新音乐。
-    if not has_selection(project):
-        return {'valid': True, 'status': 'not_requested_for_preserved_legacy_music'}
     errors = []
     try:
+        guitar = project.get('arrangements', {}).get('guitar', {})
+        if not has_selection(project):
+            if 'default_pattern_actions' in guitar or 'instrumental_techniques' in guitar:
+                validate_effective_bindings(guitar)
+            return {'valid': True, 'status': 'not_requested_for_preserved_legacy_music'}
+        validate_effective_bindings(guitar)
         baseline = source_project(project) if baseline is None else baseline
         state = project.get('right_hand_selection', {})
         if state.get('version') != 1 or state.get('policy') != POLICY:
             raise ValueError('右手选型计划缺失或规则过期')
-        expected, audit = compile_selection(baseline, state['plan'])
+        release_version = project['arrangements']['guitar']['configuration'].get('right_hand_shift_release', 0)
+        if release_version not in (0, 1):
+            raise ValueError('未知的换把收音版本')
+        lib_version=project['arrangements']['guitar']['configuration'].get('right_hand_grip_library',1)
+        if type(lib_version) is not int or lib_version not in (1,2):
+            raise ValueError('未知的选型指型库版本')
+        expected, audit = compile_selection(baseline, state['plan'], shift_preparation=bool(release_version),library_version=lib_version)
         if expected.get('right_hand_selection', {}).get('plan') != state['plan']:
             errors.append('selection_template_or_plan_changed')
         if project['accepted_vocal_project'] != baseline['accepted_vocal_project'] or project.get('bar_boundary_revision') != baseline.get('bar_boundary_revision'):
@@ -571,7 +794,9 @@ def assess_selection(project, baseline=None):
             return sorted((tuple(str(n.get(f)) for f in NOTE_FIELDS) for n in arr['notes']))
         if material(actual) != material(wanted):
             errors.append('actual_notes_do_not_match_selected_actions_and_releases')
-        for field in ('selected_pattern_actions', 'readable_harmony', 'notation_regions', 'fingering_diagrams', 'natural_release_notation'):
+        for field in ('selected_pattern_actions', 'readable_harmony', 'notation_regions', 'fingering_diagrams',
+                      'natural_release_notation', 'default_right_hand_plan', 'default_pattern_actions',
+                      'instrumental_techniques', 'pure_strum_sections', 'attack_events'):
             # 4/4可选右手与实时谱面试听：新增按JSON规范比较指型键，整数弦号序列化成字符串不算音乐改变。
             if fingerprint(actual.get(field)) != fingerprint(wanted.get(field)):
                 errors.append('selection_' + field + '_changed')
@@ -581,7 +806,11 @@ def assess_selection(project, baseline=None):
         if project.get('music_acceptance', {}).get('publication_allowed') is not False:
             errors.append('selection_cannot_inherit_normal_publication')
         from guitar_grip_policy import grip_position_path
-        path = grip_position_path(actual, project['accepted_vocal_project'])
+        if baseline.get('printed_default_source'):
+            from printed_guitar_baseline import changed_hand_path
+            path = changed_hand_path(project,baseline)
+        else:
+            path = grip_position_path(actual, project['accepted_vocal_project'])
         if not path['valid']:
             errors.append('complete_grip_or_sustain_not_playable')
         return {'valid': not errors, 'status': 'passed' if not errors else 'failed', 'errors': errors,
@@ -595,5 +824,8 @@ def require_selection(project):
     # 4/4可选右手与实时谱面试听：新增所有显式选择入口的共同守卫。
     check = assess_selection(project)
     if not check['valid']:
+        path = check.get('hand_path', {})
+        if not path.get('valid', True) and 'tick' in path:
+            raise ValueError(hand_conflict_message(project, measure_timeline(project), path['tick'], path.get('reason')))
         raise ValueError('实际右手选型验收失败：' + str(check['errors']))
     return check

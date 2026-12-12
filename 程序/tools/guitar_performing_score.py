@@ -13,7 +13,27 @@ from guitar_stage_grips import choose,revoice,picking
 from guitar_variable_repeat import measure_timeline
 
 
-def build(project):
+def _arranged_bar_indices(guitar, bars):
+    """Map arranged vocal sections to current bars by tick span so rebarring cannot drift indices."""
+    plan = guitar.get('default_right_hand_plan') or {}
+    if plan.get('version') == 2:
+        return {b['measure']-1 for b in plan['bar_assignments']}
+    sp = guitar.get('section_patterns') or {}
+    spans = [(s['start_tick'], s['end_tick']) for s in sp.get('sections', ())
+             if s.get('arranged_measures') and s.get('start_tick') is not None and s.get('end_tick') is not None]
+    if spans:
+        allowed = set()
+        for i, b in enumerate(bars):
+            dur = b['end_tick'] - b['start_tick']
+            if dur <= 0:
+                continue
+            if any(max(0, min(b['end_tick'], z) - max(b['start_tick'], a)) >= 0.75 * dur for a, z in spans):
+                allowed.add(i)
+        return allowed
+    return {n - 1 for n in sp.get('arranged_measures', []) if 1 <= n <= len(bars)}
+
+
+def build(project, candidate_groups=()):
     voice=project.get('accepted_vocal_project',{});guitar=project.get('arrangements',{}).get('guitar',{})
     shared=project.get('shared_analysis',{});windows=shared.get('harmony_windows',[])
     if (not guitar or not windows or not voice.get('lyrics',{}).get('characters')
@@ -21,10 +41,10 @@ def build(project):
     # 手选右手的版本按用户实际保存的弦序打印。单处听审也优先保留。
     if guitar.get('selected_pattern_actions') or project.get('right_hand_selection'):return None
     gs=guitar.get('readable_harmony') or shared.get('arranged_harmony') or shared.get('harmony',[])
-    allowed={n-1 for n in guitar.get('section_patterns',{}).get('arranged_measures',[])}
-    if not allowed:return None
     bars=measure_timeline(project)
     if not bars:return None
+    allowed=_arranged_bar_indices(guitar,bars)
+    if not allowed:return None
     capos=[capo_at(guitar,b['start_tick']) for b in bars]
     materials=[]; profiles=[]; editable=set()
     for i,b in enumerate(bars):
@@ -41,19 +61,33 @@ def build(project):
             editable.add(i)
     if not editable:return None
     groups=long_sections(project,bars,editable,profiles,capos)
-    blocks,route=reading_blocks(len(bars),groups)
-    if groups:
+    if groups or project.get('harmony_v2') or guitar.get('default_pattern_actions'):
+        from frozen_phrase_reading import performance_material, _printed_keys
         from shared_original_picking import original_measures, apply_first_pass
         measures=original_measures(project,bars,materials,capos,editable)
-        printable,changes,releases=apply_first_pass(measures,bars,groups)
+        from guitar_performance_actions import performance_layers, display_layers
+        actions,techniques = performance_layers(guitar)
+        for m,b in zip(measures,bars):
+            gestures,links = display_layers(actions,techniques,b['start_tick'],b['end_tick'])
+            if gestures:
+                m['actions'] = gestures
+            if links:
+                m['techniques'] = links
+        groups=[*groups,*candidate_groups]
+        material=performance_material(project,bars) if project.get('harmony_v2') else None
+        keys=_printed_keys(project,bars) if material else None
+        printable,changes,releases=apply_first_pass(measures,bars,groups,material,keys)
         blocks,route=reading_blocks(len(bars),printable)
         form=dict(version=1,source=source_digest(project),groups=printable,picking_sections=groups,
                   blocks=blocks,route=route,measures=measures,shared_original_picking=2,
                   write_repeated_bars=True,changes=changes,boundary_releases=releases)
+        if project.get('harmony_v2'):
+            form['reconciled_harmony_digest']=project['harmony_v2']['digest']
         verify_strings(form,bars,guitar)
         return form
     if guitar.get('applied_picking_reviews'):
         return None
+    blocks,route=reading_blocks(len(bars),groups)
     measures=[None]*len(bars)
     for block in blocks:
         for offset in range(block['length']):

@@ -15,6 +15,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def validate_parent(project, path):
+    from guitar_performance_actions import validate_effective_bindings
+    guitar = project.get('arrangements', {}).get('guitar', {})
+    if (project.get('printed_default_source', {}).get('binding_version')
+            or 'default_pattern_actions' in guitar or 'instrumental_techniques' in guitar):
+        validate_effective_bindings(guitar)
+    if project.get('printed_default_source') and not has_selection(project):
+        from printed_guitar_baseline import verify_editor_source
+        return verify_editor_source(ROOT, Path(path), project)
     if project.get('automatic_draft'):
         from draft_music_review import verify_draft
         verify_draft(project,path)
@@ -105,6 +113,22 @@ def revise_selection(project_path, output, plan=None, feature_cache=None):
             return {'valid': True, 'output': str(source.parent), 'music_changed': False,
                     'status': 'unchanged_no_selection', 'normal_entry_changed': False}
         bind_selection(revised, source, source_sha, bindings)
+        if original.get('printed_default_source'):
+            from printed_guitar_baseline import save_print_input, full_editor_page
+            from accompaniment_export import synthesize
+            from accompaniment_vocal_playback import prepare_vocals, write_singing_preview
+            checked = require_selection(revised)
+            save_print_input(revised, source.parents[1], output)
+            guitar_dir = output/'guitar'
+            full = full_editor_page(revised)
+            (guitar_dir/'score.html').write_text(full,encoding='utf8')
+            (output/'index.html').write_text('<meta charset="utf-8"><a href="guitar/score.html">查看完整吉他谱</a>',encoding='utf8')
+            synthesize(guitar_dir/'preview.wav',revised['arrangements']['guitar'],revised['accepted_vocal_project'])
+            voice, meta = prepare_vocals(output,revised['shared_analysis'],revised['accepted_vocal_project'])
+            write_singing_preview(guitar_dir,guitar_dir/'preview.wav',voice,meta)
+            save_json(output/'selection_acceptance.json',checked)
+            return {'valid':True,'output':str(output),'music_changed':True,'selection':checked,
+                    'default_pdf_sha256':original['printed_default_source']['pdf']}
         from guitar_voice_reduction import bind_preserved_voice
         bind_preserved_voice(revised,source,source_sha)
     # 4/4可选右手与实时谱面试听：新增实际绘图先于材料摘要，避免布局派生使验收过期。

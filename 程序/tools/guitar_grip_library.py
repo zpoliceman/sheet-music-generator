@@ -3,6 +3,7 @@
 from __future__ import annotations
 from functools import lru_cache
 import json
+import hashlib
 from pathlib import Path
 from accompaniment_analysis import CHORD_TYPES
 
@@ -28,10 +29,20 @@ def validate_definition(item):
 
 
 # 常用指型与器乐独奏：新增缓存及启动时的候选语义核验，原始开源库不直接当音乐真值。
-@lru_cache(maxsize=1)
-def load_library():
-    data = json.loads(LIBRARY_PATH.read_text(encoding='utf-8'))
+@lru_cache(maxsize=2)
+def load_library(version=1):
+    # Git may check out the same JSON with CRLF on Windows and LF elsewhere.
+    raw = LIBRARY_PATH.read_bytes().replace(b'\r\n', b'\n')
+    data = json.loads(raw)
+    if version not in (1, 2):
+        raise ValueError('未知的指型库版本')
     entries = data['entries']
+    if version == 2:
+        additions = json.loads(LIBRARY_PATH.with_name('guitar_common_grips_v2.json').read_bytes())
+        if additions['version'] != 2 or hashlib.sha256(raw).hexdigest() != additions['base_sha256']:
+            raise ValueError('补充指型库与基础库的版本不匹配')
+        entries = entries + additions['entries']
+    data = {**data, 'entries':entries}
     if len({e['id'] for e in entries}) != len(entries) or not all(validate_definition(e) for e in entries):
         raise ValueError('常用指型库存在重复标识或实际和弦音不符。')
     return data
@@ -39,9 +50,9 @@ def load_library():
 
 # 常用指型与器乐独奏：新增实际和弦到变调夹相对指型的查询，特殊低音必须匹配。
 @lru_cache(maxsize=1024)
-def common_grips(root, quality, bass, capo=0):
+def common_grips(root, quality, bass, capo=0, version=1):
     shape_root, shape_bass = (root - capo) % 12, (bass - capo) % 12
-    found = [e for e in load_library()['entries']
+    found = [e for e in load_library(version)['entries']
              if (e['root_pc'], e['quality'], e['bass_pc']) == (shape_root, quality, shape_bass)]
     return tuple(sorted(found, key=lambda e: (e['priority'], max(e['frets_6_to_1']), e['id'])))
 

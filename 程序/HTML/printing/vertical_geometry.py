@@ -12,7 +12,7 @@ MEASURE = """(svg, opt) => {
            t:(r.top-base.top)/scale-half,b:(r.bottom-base.top)/scale+half}};
  const tags='text,path,line,circle,ellipse,polygon,polyline,rect';
  const marks=e=>[...e.querySelectorAll(tags)].filter(k=>k.getAttribute('fill')!=='white').map(rect);
- const tabs=[...svg.querySelectorAll('[data-shared-tab]')];
+ const tabs=[...svg.querySelectorAll('[data-shared-tab]')].filter(t=>!t.closest('[data-variant-source-measure]'));
  const floor=Math.max(...tabs.flatMap(t=>[...t.querySelectorAll('.tab-string-line')].map(l=>rect(l).b)));
  let prev= floor, occupied=tabs.flatMap(marks);
  const passes=new Map();

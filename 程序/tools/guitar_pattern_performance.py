@@ -1,6 +1,6 @@
 """4/4可选右手与实时谱面试听：单次扫弦的受约束逐弦发声投影。"""
 # 4/4可选右手与实时谱面试听：新增谱面保留同一拍位，MIDI和试听共用方向展开；旧音符原样通过。
-from copy import deepcopy
+from guitar_performance_actions import effective_actions, technique_endpoint_note_ids
 
 
 def notation_notes(arrangement):
@@ -22,63 +22,98 @@ def notation_notes(arrangement):
 
 def performance_notes(arrangement):
     # 4/4可选右手与实时谱面试听：新增独立由实际弦序重建微时差，不接受调用方自填偏移规避十六分限制。
-    actions = arrangement.get('selected_pattern_actions', [])
+    actions = effective_actions(arrangement)
     if not actions:
         if any(n.get('selection_action_id') for n in arrangement['notes']):
             raise ValueError('可选右手的实际动作缺失，不能丢标记后按普通音符播放')
         return arrangement['notes']
     notes = {n['id']: n for n in arrangement['notes']}
+    manual = {e['id'] for e in arrangement.get('selected_pattern_actions', ())}
     offsets = {}
     ids = set()
     for event in actions:
         if event['id'] in ids:
             raise ValueError('重复右手动作')
         ids.add(event['id'])
-        actual = [notes.get(identity) for identity in event['note_ids']]
+        actual = [notes.get(identity) for identity in event.get('note_ids', ())]
         if any(n is None for n in actual):
             raise ValueError('扫弦／合拨动作与实际音符脱节')
-        if [n['string'] for n in actual] != event['strings'] or len(set(event['strings'])) != len(actual):
+        if [n['string'] for n in actual] != event.get('strings', []) or len(set(event.get('strings', ()))) != len(actual):
             raise ValueError('一次动作的实际弦组错误或同弦重复')
-        if any(n['start_tick'] != event['start_tick'] or n.get('selection_action_id') != event['id'] for n in actual):
+        if any(n['start_tick'] != event['start_tick'] or (event['id'] in manual and n.get('selection_action_id') != event['id']) for n in actual):
             raise ValueError('一次动作不能隐藏不同拍位的独立拨弦')
         if event['kind'] == 'strum':
             order = sorted(event['strings'], reverse=event['direction'] == 'down')
             if event['direction'] not in ('up', 'down') or order != event['strings'] or event['action_span_ticks'] < 120:
                 raise ValueError('扫弦方向、弦序或十六分下限错误')
-            if event['direction'] == 'down' and order != list(range(max(order), min(order)-1, -1)):
-                raise ValueError('下扫弦组中间存在未说明的空弦')
-            for rank, note in enumerate(actual):
-                offset = rank * 4
+            if len(order)<2 or min(order)<1 or max(order)>6:
+                raise ValueError('扫弦需要至少两根发声弦')
+            skipped = set(range(min(order), max(order)+1)) - set(order)
+            if skipped:
+                chart = next((d for d in arrangement.get('fingering_diagrams', [])
+                              if d['start_tick'] <= event['start_tick'] < d['end_tick']
+                              and d.get('chord_id') == event.get('chord_id')), None)
+                if chart is None or any(int(s) in skipped and f >= 0 for s,f in chart['frets'].items()):
+                    raise ValueError('扫弦经过的弦只有在当前指型明确闷住时才能跳过发声')
+            for note in actual:
+                offset = abs(note['string'] - order[0]) * 4
                 if offset > 20 or note['end_tick'] - note['start_tick'] < 120:
                     raise ValueError('扫弦的发声展开越界')
                 offsets[note['id']] = offset
         elif event['kind'] not in ('pluck', 'pinch', 'hold', 'air', 'stop'):
             raise ValueError('未支持的右手发声动作')
-    if any(n.get('selection_action_id') not in ids for n in notes.values() if n.get('selection_action_id')):
+    if any(n.get('selection_action_id') not in manual for n in notes.values() if n.get('selection_action_id')):
         raise ValueError('实际右手音符缺少对应动作')
     return [{**n, 'start_tick': n['start_tick'] + offsets.get(n['id'], 0)} for n in arrangement['notes']]
 
 
 def action_signature(arrangement, start, end):
     # 4/4可选右手与实时谱面试听：新增复用签名包括方向、弦组、空扫及制音；相同音高不等于同一手势。
-    return [(e['start_tick']-start, e['action_span_ticks'], e['kind'], e['token'], e['direction'], e['strings'])
-            for e in arrangement.get('selected_pattern_actions', []) if start <= e['start_tick'] < end]
+    return [(e['start_tick']-start, e['action_span_ticks'], e['kind'], e.get('token',''), e.get('direction'), e.get('strings',[]))
+            for e in effective_actions(arrangement) if start <= e['start_tick'] < end]
+
+
+def _xml_measure_view(guitar, bar_ticks):
+    """local_view 平移手选动作和音符，保留全曲起音表及默认动作。统一到本小节坐标。"""
+    manual = guitar.get('selected_pattern_actions', ())
+    defaults = guitar.get('default_pattern_actions', ())
+    if not (manual or defaults):
+        return guitar
+    local = {n['id']: n['start_tick'] for n in guitar['notes']}
+    # The unshifted attack ledger supplies the absolute origin, including for pickups.
+    # On a silent bar a shifted manual event can still anchor the time axis.
+    attacks = guitar.get('attack_events', ())
+    origin = next((e['start_tick']-local[i] for rows in (attacks, defaults)
+                   for e in rows for i in e.get('note_ids', ()) if i in local), None)
+    if origin is None:
+        linked = {e['id']: e['start_tick'] for e in attacks if 'id' in e}
+        origin = next((linked[e['id']]-e['start_tick'] for e in manual if e['id'] in linked), None)
+    if origin is None:
+        # Both the diagrams and the notation regions are shifted, unlike readable_harmony.
+        chords = {c['id']: c['start_tick'] for c in guitar.get('readable_harmony', ()) if 'id' in c}
+        origin = next((chords[d['chord_id']]-d['start_tick'] for d in guitar.get('fingering_diagrams', ())
+                       if d.get('chord_id') in chords), 0)
+    return dict(guitar, selected_pattern_actions=[e for e in manual if 0 <= e['start_tick'] < bar_ticks],
+                default_pattern_actions=[dict(e, start_tick=e['start_tick']-origin)
+                                         for e in defaults if origin <= e['start_tick'] < origin+bar_ticks])
 
 
 def add_xml_actions(root, arrangement, bar_ticks):
     # 4/4可选右手与实时谱面试听：新增XML动作说明与标准琶音方向，保留实际持续音和原有连线。
     import xml.etree.ElementTree as ET
     measures = root.findall('part/measure')
-    for event in arrangement.get('selected_pattern_actions', []):
+    if len(measures) == 1:
+        arrangement = _xml_measure_view(arrangement, bar_ticks)
+    for event in effective_actions(arrangement):
         index = event['start_tick'] // bar_ticks
         if not 0 <= index < len(measures):
             continue
         node = measures[index]
         direction = ET.Element('direction', placement='above', id=event['id'] + '_action')
         kind = ET.SubElement(direction, 'direction-type')
-        label = {'strum': '下扫' if event['direction'] == 'down' else '上扫', 'pinch': '合拨',
+        label = {'strum': '下扫' if event.get('direction') == 'down' else '上扫', 'pinch': '合拨',
                  'pluck': '拨弦', 'air': '空扫（自然延续）', 'hold': '延续', 'stop': '消音休止'}[event['kind']]
-        ET.SubElement(kind, 'words').text = label + ' ' + event['token'] + ' · 动作' + str(event['action_span_ticks']/480) + '拍'
+        ET.SubElement(kind, 'words').text = label + ' ' + event.get('token','') + ' · 动作' + str(event['action_span_ticks']/480) + '拍'
         ET.SubElement(direction, 'offset').text = str(event['start_tick'] % bar_ticks)
         node.insert(1, direction)
         if event['kind'] == 'strum':
@@ -92,30 +127,37 @@ def add_xml_actions(root, arrangement, bar_ticks):
                     ET.SubElement(notation, 'arpeggiate', direction='up' if event['direction'] == 'down' else 'down')
 
 
-def rhythm_events(arrangement, start, end, attacks):
-    # 4/4可选右手与实时谱面试听：新增动作节奏行；空扫保留动作时值，余音不冒充下一次拨弦。
-    events = [e for e in arrangement.get('selected_pattern_actions', [])
+def rhythm_events(arrangement, start, end, attacks, meter=(4, 4), pickup=False, explicit=None):
+    from guitar_rhythm_beams import attack_length, beat_origin, beat_ticks, verified_attack_durations
+    beat = beat_ticks(meter)
+    origin = beat_origin(start, end, beat, pickup)
+    if explicit is None:
+        explicit = verified_attack_durations(arrangement)
+    events = [e for e in effective_actions(arrangement)
               if e['start_tick'] < end and e['start_tick'] + e['action_span_ticks'] > start]
-    if not events:
-        projected={n['id']:n for n in notation_notes(arrangement)}
-        attacks={t:[projected[n['id']] for n in notes] for t,notes in attacks.items()}
-        ticks = sorted(attacks)
-        return [(tick, min(min(n['end_tick'] for n in attacks[tick]),
-                           ticks[i+1] if i+1 < len(ticks) else end, end)-tick) for i,tick in enumerate(ticks)]
-    result = []
+    selected = {}
     for event in events:
-        tick, finish = max(start, event['start_tick']), min(end, event['start_tick'] + event['action_span_ticks'])
-        while tick < finish:
-            length = min(finish-tick, 480-(tick-start)%480)
-            result.append((tick, length))
-            tick += length
-    return sorted(result)
+        tick = event['start_tick']
+        if start <= tick < end:
+            selected[tick] = event['action_span_ticks']
+    projected = {n['id']: n for n in notation_notes(arrangement)} if arrangement.get('natural_release_notation') else {}
+    ticks = sorted(set(attacks) | set(selected))
+    result = []
+    for i, tick in enumerate(ticks):
+        stop = ticks[i+1] if i+1 < len(ticks) else end
+        if tick in selected:
+            length = attack_length(tick,selected[tick],stop,origin,beat,selected)
+        else:
+            ringing = min(projected.get(n['id'], n)['end_tick'] - tick for n in attacks[tick])
+            length = attack_length(tick, ringing, stop, origin, beat, explicit)
+        result.append((tick, length))
+    return result
 
 
 def strum_sustain_spans(arrangement, start, end):
     # 扫弦延音简化与右手候选扩充：新增明确空扫／停拨及长动作的成组延续区间，普通扫弦余音不逐弦标线。
     notes={n['id']:n for n in arrangement['notes']}
-    events=sorted(arrangement.get('selected_pattern_actions',[]),key=lambda e:e['start_tick'])
+    events=effective_actions(arrangement)
     spans=[];previous=None
     for event in events:
         kind=event['kind'];tick=event['start_tick'];finish=tick+event['action_span_ticks']
@@ -147,17 +189,25 @@ def draw_action_marks(parent, arrangement, start, end, x):
     import xml.etree.ElementTree as ET
     ns = '{http://www.w3.org/2000/svg}'
     # 扫弦延音简化与右手候选扩充：新增本次渲染的动作索引，逐音查询不重复遍历整曲动作。
-    actions_by_id={e['id']:e for e in arrangement.get('selected_pattern_actions',[])}
+    if arrangement.get('instrumental_techniques'):
+        endpoints = technique_endpoint_note_ids(arrangement)
+        for group in parent.iter(ns+'g'):
+            if group.get('data-note-id') in endpoints and group.get('data-continuation') != 'true':
+                glyph = group.find(ns+'text')
+                if glyph is not None:
+                    glyph.text = group.attrib['data-fret']
+    events = effective_actions(arrangement)
+    by_note = {i: e for e in events for i in e.get('note_ids', ())}
     def node(parent, tag, **attrs):
         return ET.SubElement(parent, ns+tag, {k.replace('_','-'):str(v) for k,v in attrs.items()})
-    for event in arrangement.get('selected_pattern_actions', []):
+    for event in events:
         if not start <= event['start_tick'] < end:
             continue
         at = x(event['start_tick'])
         group = node(parent, 'g', **{'class':'right-hand-action','data-action-id':event['id'],
             'data-action-tick':event['start_tick'],'data-action-kind':event['kind'],
-            'data-action-duration':event['action_span_ticks'],'data-direction':event['direction'] or '',
-            'data-strings':','.join(map(str,event['strings']))})
+            'data-action-duration':event['action_span_ticks'],'data-direction':event.get('direction') or '',
+            'data-strings':','.join(map(str,event.get('strings', ())))})
         # 扫弦箭头与实际弦组记谱修正：停用谱线上方孤立方向字形，改为真实弦组内的直箭头。
         # label = {'strum':'↓' if event['direction']=='down' else '↑','pinch':'合','pluck':'',
         #          'air':'空','hold':'延','stop':'止'}[event['kind']]
@@ -172,15 +222,10 @@ def draw_action_marks(parent, arrangement, start, end, x):
         if event['kind'] in ('air','stop'):
             node(group, 'line', x1=at, y1=333, x2=at, y2=429, stroke='#7e9ca8', stroke_dasharray='3 4', opacity='.55')
     for note in arrangement['notes']:
-        if not note.get('selection_action_id') or note['start_tick'] >= end or note['end_tick'] <= start:
+        action = by_note.get(note['id'])
+        if not action or action['kind'] == 'strum' or note['start_tick'] >= end or note['end_tick'] <= start:
             continue
-        # 扫弦延音简化与右手候选扩充：新增扫弦攻击排除，保留分解／合拨原来的逐弦延音说明。
-        # 扫弦延音简化与右手候选扩充：保留初稿线性查询，改为同一渲染内的索引读取。
-        # action=next((e for e in arrangement.get('selected_pattern_actions',[]) if e['id']==note['selection_action_id']),None)
-        action=actions_by_id.get(note['selection_action_id'])
-        if action is not None and action['kind']=='strum':
-            continue
-        if note['end_tick'] <= note['start_tick'] + note.get('right_hand_duration_ticks',120):
+        if note['end_tick'] <= note['start_tick'] + note.get('right_hand_duration_ticks',action['action_span_ticks']):
             continue
         a, b = max(start,note['start_tick']), min(end,note['end_tick'])
         left, right = x(a)+7, x(b)-7
@@ -210,7 +255,7 @@ def validate_action_artifacts(project, output_dir):
     from guitar_variable_repeat import measure_timeline
     folder=Path(output_dir)/'guitar'
     arrangement=project['arrangements']['guitar']
-    events=arrangement.get('selected_pattern_actions',[])
+    events=effective_actions(arrangement)
     if not events:
         return {'valid':True,'status':'not_requested_for_preserved_legacy_music'}
     errors=[];actual=[];ns='{http://www.w3.org/2000/svg}'
@@ -233,7 +278,7 @@ def validate_action_artifacts(project, output_dir):
             text=group.find(ns+'text')
             if label is None or (label and (text is None or text.text!=label)):
                 errors.append('visible_action_glyph_missing_or_wrong')
-    wanted=[(e['start_tick'],e['kind'],e['action_span_ticks'],e['direction'],tuple(e['strings'])) for e in events]
+    wanted=[(e['start_tick'],e['kind'],e['action_span_ticks'],e.get('direction'),tuple(e.get('strings',()))) for e in events]
     if Counter(actual)!=Counter(wanted):errors.append('actual_svg_actions_differ_from_selected_performance')
     # 扫弦箭头与实际弦组记谱修正：新增完整音符覆盖检查，删箭头不能靠动作属性通过。
     wanted_swept=Counter(identity for e in events if e['kind']=='strum' for identity in e['note_ids'])
@@ -242,9 +287,9 @@ def validate_action_artifacts(project, output_dir):
     xml=ET.parse(folder/'score.musicxml').getroot();xml_actions=[];timeline=measure_timeline(project)
     expected_words=[]
     for e in events:
-        label={'strum':'下扫' if e['direction']=='down' else '上扫','pinch':'合拨','pluck':'拨弦',
+        label={'strum':'下扫' if e.get('direction')=='down' else '上扫','pinch':'合拨','pluck':'拨弦',
                'air':'空扫（自然延续）','hold':'延续','stop':'消音休止'}[e['kind']]
-        expected_words.append((e['start_tick'],label+' '+e['token']+' · 动作'+str(e['action_span_ticks']/480)+'拍'))
+        expected_words.append((e['start_tick'],label+' '+e.get('token','')+' · 动作'+str(e['action_span_ticks']/480)+'拍'))
     for row,measure in zip(timeline,xml.findall('part/measure')):
         for direction in measure.findall('direction'):
             if not direction.get('id','').endswith('_action'):continue

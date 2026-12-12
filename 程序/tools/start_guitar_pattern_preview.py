@@ -13,6 +13,7 @@ import urllib.request
 import webbrowser
 
 from workspace_location import same_workspace
+from guitar_pattern_ranges_ui import page_bundle
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +31,12 @@ def health_ready(port):
     try:
         with opener.open(f'http://127.0.0.1:{port}/api/health', timeout=1) as response:
             # 工作目录改名兼容：读取服务实际目录，避免错误复用另一个工程的编辑器。
-            return same_workspace(json.loads(response.read(4096)), ROOT)
+            health = json.loads(response.read(4096))
+            if not same_workspace(health, ROOT):
+                return False
+            if health.get('web_build') != page_bundle('')[0]:
+                raise LaunchError(f'端口 {port} 正在运行更新前的右手编辑器。请关闭之前的右手选择启动窗口，再重新打开。')
+            return True
     except (OSError, ValueError, AttributeError, urllib.error.URLError):
         return False
 

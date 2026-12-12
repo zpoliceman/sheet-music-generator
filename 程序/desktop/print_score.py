@@ -1,4 +1,4 @@
-"""桌面导出：复用认可吉他版式，并输出同源人声简谱的PDF和300DPI JPG。"""
+"""导出吉他谱、人声简谱及同一份演奏工程对应的试听文件。"""
 import argparse
 from collections import Counter
 import hashlib
@@ -16,10 +16,12 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from platform_runtime import MODEL_PYTHON, CHROME
 from workspace_location import is_score_source
 from printing.engine import safe_title
+from returned_catalogue import ROLE_SUFFIXES, PDF_ROLES, delivery_filename
 
 
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open('rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
 
 
 def read(path):
@@ -178,6 +180,9 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--layout-only', action='store_true', help='沿用已确认的演奏，检查完整乐句的印刷反复')
     parser.add_argument('--saved-layout', type=Path)
+    audio_mode = parser.add_mutually_exclusive_group()
+    audio_mode.add_argument('--skip-audio', action='store_true', help='仅导出 JPG 时无需生成试听文件。')
+    audio_mode.add_argument('--skip-originals', action='store_true', help='用于没有原声音轨的合成工程测试。')
     args = parser.parse_args()
     source = args.source.resolve()
     output = args.output.resolve()
@@ -215,9 +220,16 @@ def main():
     vocal = vocal_pdf(source, output / '简谱', vocal_source)
     sys.path.insert(0, str(ROOT / 'tools'))
     from tempo_display import reference_tempo_caption
-    caption = reference_tempo_caption(read(prepared / 'project.json')['accepted_vocal_project'])
+    performance_source = Path(guitar['performance_project']).resolve(strict=True)
+    if performance_source.name != 'project.json' or not performance_source.is_relative_to(output.parent):
+        raise ValueError('吉他打印没有返回本次实际采用的演奏工程。')
+    performance_sha = sha(performance_source)
+    performance_plan = performance_source.parent/'guitar/repeat_plan.json'
+    performance_plan_sha = sha(performance_plan)
+    caption = reference_tempo_caption(read(performance_source)['accepted_vocal_project'])
     tempo_checks = {}
-    for kind in ('吉他伴奏谱', '简谱'):
+    roles = {}
+    for kind, role in zip(('吉他伴奏谱', '简谱'), PDF_ROLES):
         pdfs = list((output / kind).glob('*.pdf'))
         if len(pdfs) != 1:
             raise ValueError('参考速度检查需要唯一的PDF：' + kind)
@@ -225,11 +237,33 @@ def main():
         if ''.join(caption.split()) not in ''.join(text.split()):
             raise ValueError(kind + '的参考速度标注与最终工程不一致。')
         tempo_checks[kind] = {'passed': True, 'caption': caption}
+        roles[pdfs[0]] = role
 
-    if sha(source) != original_sha:
-        raise ValueError('导出改变了源工程。')
-    files = [{'path': path.relative_to(output).as_posix(), 'sha256': sha(path), 'kind': 'pdf' if path.suffix.lower() == '.pdf' else 'jpg'}
-             for path in sorted(output.rglob('*')) if path.is_file() and path.suffix.lower() in ('.pdf', '.jpg', '.zip')]
+    if not args.skip_audio:
+        label = safe_title(read(vocal_source / 'source.json')['title'])
+        command([MODEL_PYTHON, '-B', '-X', 'utf8', ROOT / 'tools/score_audio_delivery.py',
+                 '--project', performance_source, '--output', output, '--label', label,
+                 '--source-root', original, *(['--skip-originals'] if args.skip_originals else [])])
+        for role in ROLE_SUFFIXES:
+            if role in PDF_ROLES or (args.skip_originals and role not in ('guitar_midi', 'guitar_audio')):
+                continue
+            path = output / delivery_filename(label, role)
+            if not path.is_file():
+                raise ValueError('未生成试听文件：' + path.name)
+            roles[path] = role
+
+    if (sha(source) != original_sha or sha(performance_source) != performance_sha
+            or sha(performance_plan) != performance_plan_sha):
+        raise ValueError('导出期间源工程或实印反复路线发生变化。')
+    kinds = {'.pdf': 'pdf', '.mid': 'midi', '.mp3': 'audio', '.jpg': 'jpg', '.zip': 'jpg'}
+    files = []
+    for path in sorted(output.rglob('*')):
+        if path not in roles and not (path.suffix.lower() in ('.jpg', '.zip') and path.is_file()):
+            continue
+        item = {'path': path.relative_to(output).as_posix(), 'sha256': sha(path), 'kind': kinds[path.suffix.lower()]}
+        if path in roles:
+            item['role'] = roles[path]
+        files.append(item)
     report = {'passed': True, 'source': str(source), 'source_sha256': original_sha, 'guitar': {'pages': guitar['pages'], 'layout': guitar['layout_id']}, 'vocal': vocal, 'reference_tempo': tempo_checks, 'files': files}
     (output / 'desktop_export.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(json.dumps({'passed': True, 'guitar_pages': guitar['pages'], 'vocal_pages': vocal['pages']}, ensure_ascii=False))

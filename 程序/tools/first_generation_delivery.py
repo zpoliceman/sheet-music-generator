@@ -49,7 +49,19 @@ def finish_first_delivery(shared,vocal,arrangements,work,output,right_hand_plan=
     pattern=(revise(path,output,work/'features') if right_hand_plan is None else
              revise(path,output,work/'features',right_hand_plan=right_hand_plan))
     project_path=output/'project.json'
-    project=read_json(project_path)
+    prototype=read_json(project_path)
+    def protected_music(p):
+        return fingerprint([p['accepted_vocal_project'], p['shared_analysis'],
+                            {k:a for k,a in p['arrangements'].items() if k!='guitar'}])
+    expected_music=protected_music(dict(accepted_vocal_project=vocal, shared_analysis=shared,
+                                        arrangements=arrangements))
+    if protected_music(prototype)!=expected_music:
+        raise ValueError('首次稳定右手改变了原拍轴、共享和弦或非吉他编配')
+    if right_hand_plan is None:
+        from instrumental_finalization_v2 import finish_generated_file
+        project=finish_generated_file(project_path,work)
+    else:
+        project=prototype
     # 尾段原声局部补证：新增三类输出共用同一实际工程和同一来源拍轴；钢琴不重新编配，和弦分析保持。
     selected=('vocal','guitar','piano') if 'piano' in arrangements else ('vocal','guitar')
     checks=export_revision(project_path,output,instruments=selected)
@@ -59,9 +71,14 @@ def finish_first_delivery(shared,vocal,arrangements,work,output,right_hand_plan=
     # 尾段原声局部补证：修改持久化保护比较，JSON把元组规范成列表，按同一规范化内容比较而非误判Python容器类型；实际音符和导出仍另逐项验证。
     # if (project['shared_analysis']!=shared or project['accepted_vocal_project']!=vocal
     #         or any(project['arrangements'].get(name)!=value for name,value in arrangements.items() if name!='guitar')):
-    if (fingerprint(project['shared_analysis'])!=fingerprint(shared) or fingerprint(project['accepted_vocal_project'])!=fingerprint(vocal)
-            or any(fingerprint(project['arrangements'].get(name))!=fingerprint(value) for name,value in arrangements.items() if name!='guitar')):
-        raise ValueError('首次末阶段改变原拍轴、共享和弦或非吉他编配')
+    original_preserved = protected_music(project)==expected_music
+    if not original_preserved:
+        from listening_meter_projection import project_score
+        from listening_score_decisions import apply_decisions
+        project_score(prototype)
+        apply_decisions(prototype)
+        if protected_music(project)!=protected_music(prototype):
+            raise ValueError('首次末阶段与认可的听审投影、人声或非吉他编配不符')
     if not all(row['valid'] for row in playability.values()):
         raise ValueError('首次末阶段实际演奏失败')
     if not coverage['valid'] and not review_draft:
@@ -70,7 +87,8 @@ def finish_first_delivery(shared,vocal,arrangements,work,output,right_hand_plan=
             'normal_publication_allowed':False,'source_meter_entry_check':source_check,'source_coverage_quality':coverage,
             'playability':playability,'section_patterns':pattern['section_patterns'],'artifacts':checks,
             'staged_source':str(path),'staged_source_sha256':sha256(path),
-            'original_voice_shared_harmony_and_piano_preserved':True,'pitch_chord_decoder_called_by_finalizer':False}
+            'original_voice_shared_harmony_and_piano_preserved':original_preserved,
+            'listening_projection_applied':not original_preserved,'pitch_chord_decoder_called_by_finalizer':False}
     # 尾段原声局部补证：新增实际零攻击证据，不能用来源标记代替检查最终两乐器。
     result['terminal_decay_acceptance']=require_terminal_arrangements(project['shared_analysis'],project['accepted_vocal_project'],project['arrangements'])
     if review_draft:

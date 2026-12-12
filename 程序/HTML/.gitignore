@@ -21,3 +21,8 @@ __pycache__/
 !/scripts/check_print_environment.py
 !/scripts/download_share.py
 !/scripts/prepare_print_source.py
+
+# 网页打印的回归测试随源码发布。
+!/tests/
+/tests/*
+!/tests/test_*.py

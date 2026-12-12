@@ -29,8 +29,9 @@ def low_vector(feature, start, end, reference_mass):
 
 
 # 跨曲低音与强拍复用通用修复：新增低音主源与同源辅助核查，相关混音/分轨不会增加独立票数。
-def quality_window(features, start, end, weights):
-    chromas, energies, active, mixture, mid, bass, audit = legacy_window(features, start, end, weights)
+def quality_window(features, start, end, weights, *, keep_acc=None):
+    chromas, energies, chroma_weights, mixture, mid, bass, audit = legacy_window(
+        features, start, end, weights, keep_acc=keep_acc)
     backing = features.get('accompaniment', features.get('other'))
     reference = float(backing.pitch_weights(start + .04, end).sum()) if backing is not None else 0.
     low = {name: low_vector(f, start, end, reference) for name, f in features.items() if name != 'mix'}
@@ -46,12 +47,12 @@ def quality_window(features, start, end, weights):
     audit['low_register'] = {'version': 2, 'selected_source': selected,
         'independent_bass_active': bool(independent), 'sources': {n: r for n, (_, r) in low.items()},
         'correlated_support_not_added_as_votes': True}
-    if active:
+    if chroma_weights:
         # 跨曲低音与强拍复用通用修复：新增保留低把位的三音/七音，原48下限会删除开放Em的G音等性质证据。
-        amount = sum(active.values())
-        broad = sum(active[n] * band_evidence(features[n], start + .03, end, 36, 84)['chroma']
-                    for n in active) / amount
-        mid = sum(active[n] * band_evidence(features[n], start + .03, end, 36, 72)['chroma']
-                  for n in active) / amount
+        amount = sum(chroma_weights.values())
+        broad = sum(chroma_weights[n] * band_evidence(features[n], start + .03, end, 36, 84)['chroma']
+                    for n in chroma_weights) / amount
+        mid = sum(chroma_weights[n] * band_evidence(features[n], start + .03, end, 36, 72)['chroma']
+                  for n in chroma_weights) / amount
         mixture = .65 * mid + .35 * broad
-    return chromas, energies, active, mixture, mid, bass, audit
+    return chromas, energies, chroma_weights, mixture, mid, bass, audit

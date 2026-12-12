@@ -139,7 +139,7 @@ def _replay(path,digest):
     # Original source melody is selected before physical guitar voicing.
     from instrumental_source_melody import build_source_plan
     if snapshot['evidence']:
-        source,_=build_source_plan(shared,vocal,Path(snapshot['evidence'][0]['path']).parent)
+        source,_=build_source_plan(shared,vocal,Path(snapshot['evidence'][0]['path']).parent,read_only=True)
         lookup={n['id']:n for n in source['notes']}
         for n in shared.get('instrumental_melody',[]):
             if n['id'] not in lookup or any(n.get(k)!=lookup[n['id']].get(k) for k in ('pitch_midi','start_tick','end_tick','source_start_seconds','source_end_seconds')):
@@ -174,6 +174,9 @@ def bind_preserved_voice(project, source, digest):
 
 
 def require_voice_plan(shared,vocal,guitar,_ancestors=()):
+    if guitar.get('instrumental_voice_replay'):
+        from instrumental_finalization_v2 import verify_generated_voice
+        return verify_generated_voice(shared, vocal, guitar, _ancestors)
     info=guitar.get('guitar_voice_plan');required=shared.get('guitar_voice_plan_requirement')
     present=guitar.get('configuration',{}).get('guitar_voice_reduction_version') or any(n.get('voice_reduction_version') for n in guitar.get('notes',[])) or guitar.get('guitar_voice_entry_handover') or guitar.get('initial_phrase_register_preparation',{}).get('version')==3 or guitar.get('configuration',{}).get('vocal_entry_handover_version') or guitar.get('vocal_entry_prototype_source') or any(row.get('vocal_entry_handover_version') for row in guitar.get('continuous_boundary_releases',[]))
     if not info:

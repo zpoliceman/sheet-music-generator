@@ -23,12 +23,12 @@ import xml.etree.ElementTree as ET
 from score_export import read_json, save_json, sha256
 from workspace_location import project_identity, same_workspace, local_path
 from source_timing_acceptance import require_isolated_output
-from guitar_pattern_selection import (catalogue, compile_selection, describe_source, fingerprint,
+from guitar_pattern_selection import (ChordSelectionError, catalogue, compile_selection, describe_source, fingerprint, hand_conflict_message,
     measure_timeline, has_selection, normalize_plan)
 from revise_guitar_selection import validate_parent, verify_sources, bind_selection, revise_selection
 # 多区间右手配置与网页完整成品：保留旧页面入口，改用区间配置界面，保存／导出仍共用原入口。
 # from guitar_pattern_selection_ui import editor_page
-from guitar_pattern_ranges_ui import editor_page
+from guitar_pattern_ranges_ui import page_bundle
 # 多区间右手配置与网页完整成品：保留初稿导入，新增启动器找回上次保存目录。
 # from guitar_pattern_configurations import ConfigurationStore, full_result
 from guitar_pattern_configurations import ConfigurationStore, full_result, editor_workspace, remember_workspace
@@ -36,6 +36,8 @@ from guitar_pattern_configurations import ConfigurationStore, full_result, edito
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'HTML'))
 from printing.jobs import ExportQueue
+from right_hand_audition import song_audio, full_guitar
+from right_hand_delivery import destination, deliver
 
 
 class PreviewHTTPServer(ThreadingHTTPServer):
@@ -65,7 +67,7 @@ def current_projects(extra=()):
         # 工作目录改名兼容：保留旧绝对路径编号的计算规则，由独立身份种子保证迁移前后相同。
         # identity = hashlib.sha256(str(path).encode('utf-8')).hexdigest()[:16]
         identity = project_identity(path, ROOT)
-        result[identity] = {'path':path, 'title':data['accepted_vocal_project']['title']}
+        result[identity] = {'path':path, 'original_path':path,'title':data['accepted_vocal_project']['title']}
     return result
 
 
@@ -74,17 +76,25 @@ class Editor:
     def __init__(self, workspace, projects):
         self.workspace = require_isolated_output(workspace, ROOT)
         self.workspace.mkdir(parents=True,exist_ok=True)
-        self.projects = projects
+        self.projects = {key:{**row,'original_path':row.get('original_path',row['path'])}
+                         for key,row in projects.items()}
         self.token = secrets.token_hex(24)
+        self.web_build, self.home_page = page_bundle(self.token)
         # 4/4可选右手与实时谱面试听：新增缓存绑定实际规则及候选文件，更新程序后旧谱图／试听不能复用同一URL。
         files=('guitar_pattern_selection.py','guitar_pattern_performance.py','guitar_pattern_preview.py',
                'accompaniment_export.py','export_timing_revision.py','data/guitar_pattern_choices.json')
         # 多区间右手配置与网页完整成品：新增范围规则参与预览指纹，更新后不误用旧缓存。
-        files = (*files, 'guitar_pattern_ranges.py')
+        files = (*files, 'guitar_pattern_ranges.py','guitar_grip_library.py','data/guitar_common_grips.json','data/guitar_common_grips_v2.json')
         # 右手选择后主谱实时可见更新：新增完整当前谱适配器参与规则指纹，不能复用旧显示缓存。
         files = (*files, 'guitar_pattern_live_score.py')
         # 扫弦箭头与实际弦组记谱修正：新增箭头绘制规则参与缓存指纹，旧柱式预览不能被继续复用。
-        files = (*files, 'guitar_strum_notation.py')
+        files = (*files, 'guitar_strum_notation.py', 'guitar_complete_grip_motion.py', 'right_hand_audition.py',
+                 'printed_guitar_baseline.py','default_guitar_patterns.py','default_guitar_song_plan.py',
+                 'default_guitar_realization.py','data/default_guitar_patterns.json','score_audio_delivery.py',
+                 'guitar_performance_actions.py','guitar_rhythm_beams.py','instrumental_pure_strum.py',
+                 'instrumental_techniques.py','guitar_technique_notation.py','guitar_finger_continuity.py',
+                 'accompaniment_vocal_playback.py',
+                 'guitar_print_guides.py','instrumental_arrangement_v2.py','instrumental_rhythm_v2.py')
         self.code_identity=hashlib.sha256(b''.join((Path(__file__).parent/name).read_bytes() for name in files)).hexdigest()
         self.print_queue = ExportQueue('right_hand')
         self.loaded = {}
@@ -99,9 +109,11 @@ class Editor:
         row = self.projects.get(identity)
         if row is None:
             raise ValueError('曲谱不存在')
-        path = row['path']
-        digest = sha256(path)
+        from printed_guitar_baseline import editor_path
         with self.lock:
+            path = editor_path(ROOT, identity, row['original_path'], prepare=True)
+            row['path'] = path
+            digest = sha256(path)
             cached = self.loaded.get(identity)
             if cached and cached['digest'] == digest:
                 return cached
@@ -121,12 +133,15 @@ class Editor:
         folder = source['path'].parent/'guitar'
         page = next((name for name in ('score_full.html', 'score.html') if (folder/name).is_file()), None)
         return {'original_url': '/source/'+identity+'/guitar/score.html',
-                'original_full_url': '/source/'+identity+'/guitar/'+page if page else None}
+                'original_full_url': '/source/'+identity+'/guitar/'+page+('?v='+self.loaded[identity]['digest'][:16] if identity in self.loaded else '') if page else None}
 
     def info(self, identity):
         # 4/4可选右手与实时谱面试听：新增当前工程真实可编辑范围。
-        project = read_json(self.projects[identity]['path'])
+        project = self.load(identity)['project']
         return {**describe_source(project), 'title':self.projects[identity]['title'],
+                'draft_needs_review':(project.get('automatic_draft') or {}).get('status') == 'needs_review',
+                'audition':song_audio(project,self.projects[identity]['path'].parent,identity),
+                'save_directory':str(destination(self,ROOT,identity)[0]),
                 'display_measure_offset':int(measure_timeline(project)[0]['pickup']),
                 # 初始默认完整谱与歌词对照：保留旧原谱链接字段，新增完整展开谱优先地址。
                 # 'original_url':'/source/'+identity+'/guitar/score.html'}
@@ -136,11 +151,18 @@ class Editor:
         identity=body.get('project_id');source=self.projects.get(identity)
         if source is None:raise ValueError('请先选择曲谱。')
         version=body.get('version')
-        if not version:return source['path']
+        if not version:
+            current=self.load(identity)
+            if current['project'].get('printed_default_source'):
+                return current['path'].parents[1]/'prepared/project.json'
+            return current['path']
         if not isinstance(version,str) or not re.fullmatch(r'(?:v[0-9]{8}_[0-9]{6}_[a-f0-9]{6}|song-[a-f0-9]{24})',version):raise ValueError('保存版本编号无效。')
         folder=(self.workspace/'saved'/version).resolve()
         if not folder.is_relative_to(self.workspace/'saved') or not(folder/'configuration.json').is_file():raise ValueError('保存版本不存在。')
-        if read_json(folder/'configuration.json').get('project_id')!=identity:raise ValueError('这个保存版本不属于当前歌曲。')
+        config = read_json(folder/'configuration.json')
+        if config.get('project_id')!=identity:raise ValueError('这个保存版本不属于当前歌曲。')
+        if body.get('revision') and config.get('edit_cache_key')!=body['revision']:
+            raise ValueError('另一个页面已更新本曲选法，请刷新后再保存')
         return folder/'project.json'
 
     def preview(self, body):
@@ -175,14 +197,24 @@ class Editor:
                  'fingering_diagrams':[d for d in guitar.get('fingering_diagrams',[]) if d['start_tick'] < b and d['end_tick'] > a]}
         path = grip_position_path(local,revised['accepted_vocal_project'])
         physical = validate_playability(local,SongClock(revised['accepted_vocal_project']))
-        if not path['valid'] or not physical['valid']:
-            raise ValueError('这段实际按弦或持续音冲突，请调整右手型或应用范围')
+        unchanged_published_window = original.get('printed_default_source') and not any(
+            n.get('selection_action_id') for n in local['notes'])
+        if (not path['valid'] or not physical['valid']) and not unchanged_published_window:
+            if not path['valid'] and 'tick' in path:
+                raise ValueError(hand_conflict_message(revised, rows, path['tick'], path.get('reason')))
+            notes_by_id = {n['id']: n for n in local['notes']}
+            for error in physical['errors']:
+                reason, _, at = error.partition(':')
+                tick = int(at) if at.isdigit() else notes_by_id.get(at, {}).get('start_tick')
+                if tick is not None:
+                    raise ValueError(hand_conflict_message(revised, rows, tick, reason))
+            raise ValueError('这段的按弦或延音无法按所选弹法完成。')
         svg = render_row(revised,selected_rows,guitar=True)
         clock = SongClock(revised['accepted_vocal_project'])
         audio, origin = _synthesis_buffer(guitar,revised['accepted_vocal_project'],start_tick=a,end_tick=b)
         peak = float(np.max(abs(audio))) if len(audio) else 0
         if peak:
-            audio *= .86/peak
+            audio *= .88/peak
         if not np.isfinite(audio).all():
             raise ValueError('试听合成出现无效样本')
         preview_id = fingerprint([source['digest'],raw_plan,first,selected_rows[-1]['number'],self.code_identity])[:32]
@@ -228,6 +260,10 @@ class Editor:
         # 右手选择后主谱实时可见更新：保留原仅局部返回式，新增主谱实际行和明确应用元数据。
         response.update(score_html=score_html, score_measure_count=len(rows), score_note_count=len(guitar['notes']),
                         full_score_render_ms=full_render_ms)
+        response['revision'] = fingerprint([source['digest'],snapshot['normalized_plan'],self.code_identity])
+        key = fingerprint([source['digest'], audit.get('selection_sha256'), self.code_identity])[:32]
+        response['guitar_track'] = full_guitar(revised,source['path'].parent,identity,
+                                               self.workspace/'audition',key,audit['music_changed'])
         # save_json(folder/'preview.json',{k:v for k,v in response.items() if k!='svg'})
         save_json(folder/'preview.json',{k:v for k,v in response.items() if k not in ('svg','score_html')})
         save_json(folder/'selection_snapshot.json',snapshot)
@@ -252,7 +288,8 @@ class Editor:
         def run():
             try:
                 from current_right_hand_score import catalogue_name, song_version, install, finish, reusable_files
-                stable = song_version(catalogue_name(source['path'], self.projects[snapshot['source_id']]['title'], ROOT.parent))
+                song = self.projects[snapshot['source_id']]
+                stable = song_version(catalogue_name(song.get('original_path',source['path']), song['title'], ROOT.parent))
                 current = self.workspace/'saved'/stable
                 previous = current/'configuration.json'
                 delivery = full_result(current, stable)
@@ -345,11 +382,7 @@ def handler_for(editor):
             try:
                 request=urlsplit(self.path);path=unquote(request.path);query=parse_qs(request.query)
                 if path=='/':
-                    page=editor_page(editor.token)
-                    if any(read_json(row['path']).get('automatic_draft') for row in editor.projects.values()):
-                        from draft_music_review import BANNER
-                        page=page.replace('<body>','<body>'+BANNER,1)
-                    raw=page.encode('utf-8');self.send_response(200)
+                    raw=editor.home_page.encode('utf-8');self.send_response(200)
                     self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(raw)))
                     self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(raw)
                 elif path in ('/editor.js','/editor.css'):
@@ -360,19 +393,19 @@ def handler_for(editor):
                 # 右手候选悬停六线谱预览：新增只读候选组件资源，真实选型与保存接口保持原入口。
                 elif path in ('/pattern-picker.js', '/pattern-picker.css'):
                     self.file(Path(__file__).parent/('guitar_pattern_picker'+Path(path).suffix),Path(__file__).parent)
-                elif path in ('/score-downloads.js','/score-downloads.css','/right-score-downloads.js'):
+                elif path in ('/score-downloads.js','/score-downloads.css','/right-score-downloads.js','/right-song-player.js'):
                     name=path.lstrip('/')
                     self.file(ROOT/'HTML/web'/name,ROOT/'HTML/web')
                 elif path.startswith('/api/print/jobs/'):
                     parts=path.split('/');identity=parts[4]
                     if len(parts)==5:self.json({'job':editor.print_queue.public(editor.print_queue.get('local',identity))})
                     elif len(parts)==7 and parts[5]=='files':
-                        file=editor.print_queue.file('local',identity,parts[6]);self.file(file,editor.print_queue.base,file.name)
+                        file=editor.print_queue.file('local',identity,parts[6]);self.file(file,editor.print_queue.base,None if query.get('view')==['1'] else file.name)
                     elif len(parts)==7 and parts[5]=='pages' and re.fullmatch(r'[1-9][0-9]*\.jpg',parts[6]):
                         file=editor.print_queue.file('local',identity,page=int(parts[6][:-4]));self.file(file,editor.print_queue.base)
                     else:self.json({'error':'下载文件不存在'},404)
                 elif path=='/api/catalogue':self.json(catalogue())
-                elif path=='/api/health':self.json({'application':'guitar_right_hand_editor','version':2,
+                elif path=='/api/health':self.json({'application':'guitar_right_hand_editor','version':4,'web_build':editor.web_build,
                     'workspace_root':str(ROOT), 'workspace':str(editor.workspace),'printing_available':True,'print_layout':'guitar-accompaniment-v1'})
                 # 初始默认完整谱与歌词对照：保留旧列表，新增轻量原谱地址，使初始谱面不等待完整来源校验。
                 # elif path=='/api/projects':self.json({'projects':[{'id':k,'title':v['title']} for k,v in editor.projects.items()]})
@@ -391,10 +424,18 @@ def handler_for(editor):
                     self.file(editor.workspace/'previews'/parts[2]/parts[3],editor.workspace/'previews')
                 elif path.startswith('/saved/'):
                     self.file(editor.workspace/path.lstrip('/'),editor.workspace/'saved')
+                elif re.fullmatch(r'/recording/[a-f0-9]{16}/(?:mix|vocals)',path):
+                    _, _, identity, role = path.split('/')
+                    source = editor.load(identity)['bindings'][role]
+                    track = local_path(source['path']).resolve()
+                    self.file(track,track.parent)
+                elif re.fullmatch(r'/guitar-audio/[a-f0-9]{32}\.wav',path):
+                    self.file(editor.workspace/'audition'/path.split('/')[-1],editor.workspace/'audition')
                 elif path.startswith('/source/'):
                     parts=path.split('/',3);source=editor.projects.get(parts[2])
                     if not source or len(parts)!=4:raise ValueError('原谱不存在')
-                    self.file(source['path'].parent/parts[3],source['path'].parent)
+                    folder=editor.load(parts[2])['path'].parent
+                    self.file(folder/parts[3],folder)
                 else:self.json({'error':'页面不存在'},404)
             except (ValueError,KeyError,FileNotFoundError) as exc:self.json({'error':str(exc)},400)
             # 初始默认完整谱与歌词对照：保留旧页面断连处理，切歌取消响应不输出线程异常。
@@ -414,9 +455,21 @@ def handler_for(editor):
                 if self.path=='/api/preview':self.json(editor.preview(body))
                 # 多区间右手配置与网页完整成品：保留旧仅预览ID的保存请求，增加命名配置快照。
                 # elif self.path=='/api/save':self.json(editor.save(body['preview_id']))
-                elif self.path=='/api/print/jobs':self.json({'job':editor.print_queue.start('local',editor.print_source(body))},202)
+                elif self.path=='/api/print/jobs':self.json({'job':editor.print_queue.start('local',editor.print_source(body),
+                    explicit_delivery=body.get('explicit_delivery') is True)},202)
+                elif self.path=='/api/deliver':
+                    with editor.lock:
+                        result = deliver(editor,ROOT,body)
+                        if not body.get('version'):
+                            identity = body['project_id']
+                            digest = sha256(editor.projects[identity]['path'])
+                            record = editor.configurations.prepare(identity,digest,body.get('configuration'))
+                            result['configuration'] = editor.configurations.save(record,{'version':1,'ranges':[]},{'original':True})
+                    self.json(result)
                 elif self.path=='/api/save':self.json(editor.save(body['preview_id'], body.get('configuration')))
                 else:self.json({'error':'操作不存在'},404)
+            except ChordSelectionError as exc:
+                self.json({'error':exc.messages[0], 'other_conflicts':exc.messages[1:]},400)
             except Exception as exc:self.json({'error':str(exc)},400)
     return Handler
 
@@ -435,9 +488,12 @@ def main():
     if args.open and not args.project:
         import urllib.request
         try:
-            with urllib.request.urlopen(f'http://127.0.0.1:{args.port}/api/health',timeout=1) as response:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(f'http://127.0.0.1:{args.port}/api/health',timeout=2) as response:
                 health=json.load(response)
             if same_workspace(health, ROOT):
+                if health.get('web_build') != page_bundle('')[0]:
+                    parser.exit(1, f'端口 {args.port} 的右手编辑器仍在使用更新前的程序。请关闭上次启动右手选择的命令窗口，再双击启动右手选择。\n')
                 webbrowser.open(f'http://127.0.0.1:{args.port}/');return
         except (OSError,ValueError):pass
     # 多区间右手配置与网页完整成品：保留旧构造，默认端口沿用上次保存目录，其它测试端口不改变用户记忆。
@@ -449,7 +505,9 @@ def main():
     url=f'http://127.0.0.1:{server.server_port}/'
     print(url,flush=True)
     save_json(editor.workspace/'server.json',{'url':url,'projects':len(editor.projects),'workspace':str(editor.workspace)})
-    if args.open:webbrowser.open(url)
+    if args.open:
+        initial = project_identity(local_path(args.project[-1]),ROOT) if args.project else None
+        webbrowser.open(url+'?project='+initial if initial in editor.projects else url)
     try:server.serve_forever()
     except KeyboardInterrupt:pass
     finally:server.server_close();editor.saver.shutdown(wait=False)

@@ -6,7 +6,9 @@ from score_export import PPQ,DURATIONS
 NS='{http://www.w3.org/2000/svg}'
 BEAM_Y=352
 BEAM_GAP=6
-FLAGS={'eighth':1,'16th':2,'32nd':3}
+FLAGS={'eighth':1,'16th':2,'32nd':3,'64th':4,'128th':5}
+SLOT_SOURCES = {'regular_pattern_slot', 'instrumental_regular_grid',
+                'instrumental_flow_grid', 'instrumental_rhythm_v2', 'default_right_hand_v2'}
 
 
 # 六线谱同拍节奏连线：新增简单拍/复拍分组，4/4以四分音符为一拍。
@@ -16,6 +18,118 @@ def beat_ticks(meter):
     return unit*3 if denominator==8 and numerator>3 and numerator%3==0 else unit
 
 
+def beat_origin(start, end, beat, pickup):
+    # A shortened pickup occupies the *last* subdivisions before the downbeat.
+    return start - (-(end - start) % beat) if pickup else start
+
+
+def verified_attack_durations(arrangement):
+    """Bind explicit slots to a live onset; stale note links cannot set a stem."""
+    events = [e for e in arrangement.get('attack_events', []) if e.get('right_hand_duration_source') in SLOT_SOURCES]
+    if not events:
+        return {}
+    onsets = defaultdict(set)
+    for note in arrangement['notes']:
+        onsets[note['start_tick']].add(note['id'])
+    durations = {}
+    for event in events:
+        tick = event['start_tick']
+        length = event.get('right_hand_duration_ticks')
+        ids = event.get('note_ids')
+        if tick not in onsets or (ids is not None and (not ids or not set(ids) <= onsets[tick])):
+            continue
+        if type(length) is not int or length <= 0:
+            raise ValueError(f'右手动作 {tick} 的时值必须是正整数')
+        if durations.setdefault(tick, length) != length:
+            raise ValueError(f'同一拨弦时刻 {tick} 有两个不同的右手时值')
+    return durations
+
+
+def attack_length(tick, sounding, next_tick, origin, beat, explicit):
+    length = min(explicit.get(tick, sounding), next_tick - tick)
+    # A beamable explicit action stops at the local beat. Quarter notes and
+    # longer values (including dotted quarters) can span beats without a beam.
+    if tick in explicit and length < PPQ:
+        length = min(length, beat - (tick - origin) % beat)
+    return length
+
+
+def rhythm_symbol(length):
+    for flags in range(6):
+        base = PPQ / 2**flags
+        for dots in (0, 1, 2):
+            if length == base * (2 - 2**-dots):
+                return flags, dots
+    if length in (1440, 2880):  # dotted half / whole
+        return 0, 1
+    part = next((kind for ticks, kind, _ in DURATIONS if ticks <= length), None)
+    if part is None:
+        raise ValueError(f'拨弦时值 {length} 短于最小记谱网格')
+    return FLAGS.get(part, 0), 0
+
+
+def beam_segments(events):
+    """Yield level, onset and target (None for a single hook) on one bar."""
+    for i, (tick, length, flags, beat) in enumerate(events):
+        left = events[i-1] if i else None
+        right = events[i+1] if i+1 < len(events) else None
+        for level in range(flags):
+            if right and beat == right[3] and tick + length == right[0] and right[2] > level:
+                yield level, tick, right[0]
+            elif not (left and left[3] == beat and left[0] + left[1] == tick and left[2] > level):
+                yield level, tick, None
+
+
+def verify_action_rhythm(lines, bars, guitar):
+    """用成稿符干的横坐标核对连梁两端。只核对纸面实印的小节，反复遍次另按动作签名检查。"""
+    from guitar_performance_actions import effective_actions, SILENT
+    gestures = {e['start_tick']:e for e in effective_actions(guitar)}
+    stems, beams = {}, []
+    for line in lines:
+        if line.get('data-rhythm-tick') is not None:
+            tick = int(line['data-rhythm-tick'])
+            stems[tick] = int(line['data-rhythm-duration']),float(line['x1'])
+        if line.get('data-beam-from') is not None:
+            beams.append(line)
+    expected, observed = set(),set()
+    checked = 0
+    for bar in bars:
+        a,z = bar['start_tick'],bar['end_tick']
+        ticks = sorted(t for t in stems if a<=t<z)
+        if not any(t in gestures for t in ticks):
+            continue
+        beat = beat_ticks(bar['meter'])
+        origin = beat_origin(a,z,beat,bar.get('pickup'))
+        rhythms = []
+        for t,stop in zip(ticks,ticks[1:]+[z]):
+            length = stems[t][0]
+            group = (t-origin)//beat
+            if t in gestures:
+                e = gestures[t]
+                if length != attack_length(t,0,stop,origin,beat,{t:e['action_span_ticks']}):
+                    raise ValueError(f'右手动作与实印符干时值不符 {t}')
+                if e['kind'] in SILENT:
+                    group = ('silent',t)
+                checked += 1
+            rhythms.append((t,length,rhythm_symbol(length)[0],group))
+        expected.update((level,t,u) for level,t,u in beam_segments(rhythms) if t in gestures)
+    for line in beams:
+        t = int(line['data-beam-from'])
+        if t not in gestures:
+            continue
+        u = line.get('data-beam-to')
+        u = int(u) if u else None
+        if (abs(float(line['x1'])-stems[t][1])>.04
+                or u is not None and abs(float(line['x2'])-stems[u][1])>.04
+                or float(line['x2'])<=float(line['x1'])):
+            raise ValueError(f'实印横梁没有接到对应的符干 {t}')
+        observed.add((int(line['data-beam-level']),t,u))
+    if expected != observed:
+        raise ValueError(f'实印连梁或短钩与拍内分组不符 {list(expected ^ observed)[:4]}')
+    return dict(stems=checked, beams=len(observed), secondary=sum(level==1 and u is not None
+                for level,t,u in observed))
+
+
 # 六线谱同拍节奏连线：新增同刻多弦共用攻击符干，以最短新起音的时值显示节奏。
 # 规整分解节奏与延音显示：修改，原入口保留；允许明确右手拍格独立于各弦响多久。
 # def rhythm_events(notes,meter,bar_ticks):
@@ -23,15 +137,20 @@ def rhythm_events(notes,meter,bar_ticks,attack_durations=None):
     by_tick=defaultdict(list)
     for note in notes:by_tick[note['start_tick']].append(note)
     events=[];beat=beat_ticks(meter)
-    for tick,values in sorted(by_tick.items()):
+    ticks = sorted(by_tick)
+    for i,tick in enumerate(ticks):
+        values = by_tick[tick]
         # 规整分解节奏与延音显示：修改，原最短持续值保留；有明确模板时使用右手起音拍格。
         # duration=min(n['end_tick']-tick for n in values)
         sounding=min(n['end_tick']-tick for n in values)
-        duration=(attack_durations or {}).get(tick,sounding)
+        start = tick // bar_ticks * bar_ticks
+        stop = min(start + bar_ticks, ticks[i+1]) if i+1 < len(ticks) else start + bar_ticks
+        duration = attack_length(tick, sounding, stop, start, beat, attack_durations or {})
         part=next((p for p in DURATIONS if p[0]<=duration),None)
         if part is None:raise ValueError('攻击时值小于现有最小记谱网格。')
         length,kind,dots=part
-        events.append({'tick':tick,'duration':duration,'type':kind,'dots':dots,'flags':FLAGS.get(kind,0),
+        flags, dots = rhythm_symbol(duration)
+        events.append({'tick':tick,'duration':duration,'type':kind,'dots':dots,'flags':flags,
                        'composite_duration':length!=duration,'measure':tick//bar_ticks+1,
                        # 规整分解节奏与延音显示：修改，原结束字段保留；实际发声持续另存并由细线说明。
                        # 'beat':(tick%bar_ticks)//beat,'note_ids':sorted(n['id'] for n in values)})
@@ -60,12 +179,7 @@ def prepare_rhythm(vocal,arrangement):
 
 # 规整分解节奏与延音显示：新增导出/回读共同解析真实右手事件，旧工程保持原时值规则。
 def arrangement_rhythm_events(arrangement,meter,bar_ticks,notes=None):
-    durations={e['start_tick']:e['right_hand_duration_ticks'] for e in arrangement.get('attack_events',[])
-               # 器乐声部恢复与规整节奏：修改，原仅普通伴奏槽保留；器乐槽也来自真实新起音，不改变持音。
-               # if e.get('right_hand_duration_source')=='regular_pattern_slot'}
-               # 器乐低弦分解填充：修改，旧来源白名单保留；新增低弦共同攻击时值与实际持音分别绘制。
-               # if e.get('right_hand_duration_source') in ('regular_pattern_slot','instrumental_regular_grid')}
-               if e.get('right_hand_duration_source') in ('regular_pattern_slot','instrumental_regular_grid','instrumental_flow_grid')}
+    durations = verified_attack_durations(arrangement)
     return rhythm_events(arrangement['notes'] if notes is None else notes,meter,bar_ticks,durations)
 
 

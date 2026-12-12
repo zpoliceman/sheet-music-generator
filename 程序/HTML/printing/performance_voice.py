@@ -21,12 +21,14 @@ def subdivision_allowance(beat_width, flexible=False, elastic=False):
 
 def original_layers(project, bars):
     """在制谱环境调用原有简谱画法。打印环境直接读取同一批矢量图。"""
-    from export_timing_revision import render_row
+    from export_timing_revision import local_view, render_row
     from reviewed_bar_boundaries import notation_voice
 
     events = {e['id']: e for e in notation_voice(project)['events']}
     layers = []
     for bar in bars:
+        if 'vocal_measure' in bar and bar['vocal_measure'] is None:
+            events.update((e['id'], e) for e in local_view(project, bar)[0]['events'])
         row = ET.fromstring(render_row(project, [bar]))
         layer = next(child for child in row if child.get('data-vocal-pass') == '1')
         words = {}

@@ -36,11 +36,11 @@ def bind_vocal_entry_prototype(shared, guitar):
 
 
 def _bound_vocal_prototypes(shared, arrangement):
-    from pathlib import Path
+    from workspace_location import local_path
     from score_export import read_json, sha256
     from guitar_instrumental_register import fingerprint
     info = arrangement.get('guitar_voice_plan', {})
-    path = Path(info.get('source_path', ''))
+    path = local_path(info.get('source_path', ''))
     local = arrangement.get('vocal_entry_prototype_source', {})
     if (info.get('vocal_entry_handover_version', 0) != 1 or not path.is_file()
             or sha256(path) != info.get('source_sha256')):

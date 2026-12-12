@@ -87,12 +87,14 @@ def spectral_bins(audio,sr,times):
 
 
 # 原曲器乐旋律骨干重提取：新增内容寻址、源秒偏移和模型指纹缓存；旧攻击候选不是新检测输入。
-def track_evidence(name,source,cache_dir):
+def track_evidence(name,source,cache_dir,*,read_only=False):
     # 原曲器乐旋律骨干重提取：修改，声部筛选策略与昂贵推理缓存分离；更新旋律判断不需要重复推理。
     # policy={'algorithm':POLICY,'source_sha256':source['sha256'],'offset_seconds':source.get('offset_seconds',0.),
     policy={'inference_version':1,'frame_aggregation':4,'source_sha256':source['sha256'],'offset_seconds':source.get('offset_seconds',0.),
             'model_sha256':sha256(ROOT/MODEL_REL)}
-    folder=Path(cache_dir);folder.mkdir(parents=True,exist_ok=True)
+    folder=Path(cache_dir)
+    if not read_only:
+        folder.mkdir(parents=True,exist_ok=True)
     path=folder/('polyphonic_'+fingerprint(policy)[:24]+'.npz');meta=path.with_suffix('.json')
     # 尾段原声局部补证：新增初提取与后续器乐规划共用内容寻址缓存，不能因一级目录不同再次整轨推理。
     if not path.exists():
@@ -100,6 +102,8 @@ def track_evidence(name,source,cache_dir):
         if initial.is_file() and initial.with_suffix('.json').is_file():
             path=initial;meta=initial.with_suffix('.json')
     if not path.exists():
+        if read_only:
+            raise FileNotFoundError('历史声部重放缺少绑定的多音缓存：'+str(path))
         if sha256(source['path'])!=source['sha256']:raise ValueError('器乐来源音轨已改变。')
         print('检测器乐多音源：'+name,flush=True)
         model=runtime()
@@ -330,12 +334,13 @@ def structural_anchors(rows,times,path,active,onsets,tracks,section):
 
 
 # 原曲器乐旋律骨干重提取：新增全曲源骨干；声部检测从音频开始，不沿用旧候选的音域或音符个数。
-def build_source_plan(shared,vocal,cache_dir):
+def build_source_plan(shared,vocal,cache_dir,*,read_only=False):
     # 原声覆盖与选音归属通用修复：新增政策分派；v1旧工程复演仍产生完全相同计划。
     policy = selection_policy(vocal)
     binding=shared['input_binding']['sources'];tracks=[]
     for name in POLICY['sources']:
-        if name in binding:tracks.append(track_evidence(name,binding[name],cache_dir))
+        if name in binding:
+            tracks.append(track_evidence(name,binding[name],cache_dir,read_only=read_only))
     if not tracks:raise ValueError('缺少器乐分析音轨。')
     clock=SongClock(vocal);events=[];sections=[]
     for index,old_section in enumerate(shared['sections']):
@@ -398,7 +403,7 @@ def build_source_plan(shared,vocal,cache_dir):
             for section in payload['sections']:
                 section['detected_notes']=sum(note['section_id']==section['id'] for note in payload['notes'])
     path=Path(cache_dir)/('source_backbone_'+fingerprint(payload)[:24]+'.json')
-    if not path.exists():save_json(path,payload)
+    if not read_only and not path.exists():save_json(path,payload)
     return payload,path
 
 
@@ -593,7 +598,7 @@ def validate_source_backbone(shared,vocal,guitar,replay=False):
             # 原曲器乐旋律骨干重提取：新增实际音名保护，允许的八度／按指派生不能改写骨干的音级。
             if current['pitch_midi']%12!=note['pitch_midi']%12:errors.append('source_backbone_pitch_class_changed:'+identity)
         if replay and not errors:
-            rebuilt,_=build_source_plan(shared,vocal,plan_path.parent)
+            rebuilt,_=build_source_plan(shared,vocal,plan_path.parent,read_only=True)
             if fingerprint(rebuilt)!=fingerprint(plan):errors.append('source_backbone_evidence_replay_differs')
     except (OSError,KeyError,ValueError) as exc:errors.append('source_backbone_binding_invalid:'+str(exc))
     return {'valid':not errors,'errors':errors,'replayed':bool(replay),'new_melody_notes':info.get('new_note_count'),

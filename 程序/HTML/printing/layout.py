@@ -93,6 +93,8 @@ def chart_slot(charts,padding=24):
 
 def tab_top_padding(tab):
     above=0.
+    if tab.find(".//*[@data-technique-id][@data-string='1']") is not None:
+        above=26.
     for e in tab.iter():
         if e.tag==NS+'text' and float(e.get('y',400))<337:
             y=float(e.get('y'));size=float(e.get('font-size',13));above=max(above,(337-y+size*1.1)*STRING_GAP/18)
@@ -107,8 +109,13 @@ def prepare_reference(unit,charts):
         bands[band][at]=(min(old[0],x+lo-at),max(old[1],x+hi-at))
         return at
     def text(text,x,size,anchor,band,column=None):
-        width=text_width(text,size);lo=-{'start':0,'middle':.5,'end':1}.get(anchor,.5)*width
-        return take(x,lo-1.8,lo+width+1.8,band,column)
+        if band.endswith('_lyric'):
+            from .notation import lyric_extents
+            width,left,right=lyric_extents(text,size)
+        else:
+            width=text_width(text,size);left,right=0.,width
+        origin=-{'start':0,'middle':.5,'end':1}.get(anchor,.5)*width
+        return take(x,origin+left-1.8,origin+right+1.8,band,column)
     for i,layer in enumerate(unit['voices']):
         off=float(layer.get('x'))-float(layer.get('viewBox').split()[0])-left
         grace_columns={}
@@ -168,7 +175,20 @@ def prepare_reference(unit,charts):
                     x = float(line.get(key)) + off
                     line.set('data-column-'+key, str(min(centers,key=lambda c:abs(c-x))))
         monochrome(layer)
+    def reserve_techniques(tab, offset):
+        heads={g.get('data-note-id'):float(g.find(NS+'text').get('x'))+offset
+               for g in tab.iter(NS+'g') if g.get('data-note-id')}
+        labels=set()
+        for link in tab.findall(".//*[@data-technique-id]"):
+            labels.add(link.find(NS+'text'))
+            half=17 if max(int(link.get('data-'+k+'-fret')) for k in ('from','to'))>=10 else 13
+            for side in ('from','to'):
+                x=heads[link.get('data-'+side+'-note-id')]
+                take(x,-half,half,'string_technique_'+link.get('data-technique-id'))
+        return labels
+    labels=reserve_techniques(unit['tab'],-left)
     for e in unit['tab'].iter(NS+'text'):
+        if e in labels:continue
         if e.get('y')=='489':continue
         size=TAB_SIZE if e.get('font-size')=='18' else float(e.get('font-size',18))
         string=round((float(e.get('y',343))-343)/18)
@@ -185,7 +205,9 @@ def prepare_reference(unit,charts):
     for chart in unit['charts']:
         reserve_chart(chart, 'inline_diagram')
     for vi,variant in enumerate(unit.get('variants',[])):
+        labels=reserve_techniques(variant['tab'],variant['offset'])
         for e in variant['tab'].iter(NS+'text'):
+            if e in labels:continue
             if e.get('y')=='489':continue
             size=TAB_SIZE if e.get('font-size')=='18' else float(e.get('font-size',18))
             string=round((float(e.get('y',343))-343)/18)
@@ -266,6 +288,10 @@ def styled_tab(original,xmap,top,start,end,draw_start):
             if not note.get('data-note-id') or note.get('data-continuation')=='true':continue
             t=note.find(NS+'text')
             if t is not None and abs(float(t.get('x'))-x)<.01:heads.append(float(t.get('y'))-6)
+        if not heads:
+            for arrow in tab.iter(NS+'line'):
+                if arrow.get('class')=='strum-shaft' and abs(float(arrow.get('x1'))-x)<.01:
+                    heads.append(max(float(arrow.get('y1')),float(arrow.get('y2'))))
         if heads:stem.set('y1',str(max(heads)+7.5))
     tab=warp(tab,xmap,tab_y,tab=True)
     for note in tab.iter(NS+'g'):
@@ -356,7 +382,7 @@ def make_reference_row(row_units,charts,native_width):
     vmin,vmax=vocal_bounds(layers);vheight=vmax-vmin
     passes=max(len(u['voices']) for u in row_units)
     has_charts=any(u['charts'] for u in row_units)
-    top_mark=30 if any(m['kind'] in ('segno','coda','volta_1','volta_2') for u in row_units for m in [*u['markers'],*u.get('volta_spans',[])]) else 0
+    top_mark=52 if any(m['kind'] in ('segno','coda','volta_1','volta_2') for u in row_units for m in [*u['markers'],*u.get('volta_spans',[])]) else 0
     other_cues=[e for u in row_units for e in u['extras'] if e.get('data-pass-label') is None and e.get('data-unpitched-lyric') is None and e.get('data-pitch-motion') is None]
     chart_top=4+top_mark+(30 if other_cues else 0)
     slot=chart_slot([charts[c['key']] for u in row_units for c in u['charts']],max(tab_top_padding(u['tab']) for u in row_units))
@@ -367,9 +393,10 @@ def make_reference_row(row_units,charts,native_width):
     vertical = row_units[0].get('vertical_positions')
     shifts = vertical['shifts'] if vertical else [0.] * passes
     voice_bottom = vertical['bottom'] if vertical else voice_top+passes*(vheight+6)
-    variant_count=max(len(u.get('variants',[])) for u in row_units)
+    variant_passes=sorted({v['pass'] for u in row_units for v in u.get('variants',[])})
+    variant_band={value:index for index,value in enumerate(variant_passes)}
     variant_slot=max([300.]+[chart_slot([charts[c['key']] for c in v['charts']],tab_top_padding(v['tab']))+186 for u in row_units for v in u.get('variants',[])])
-    height=voice_bottom+extra_tail+route_tail+5+variant_count*variant_slot
+    height=voice_bottom+extra_tail+route_tail+5+len(variant_passes)*variant_slot
     root=node('svg',viewBox=f'0 0 {native_width:g} {height:g}',width=native_width,height=height,data_layout='inline-tab-vocal',data_time_axis='shared-beats' if any('spacing_by_tick' in u for u in row_units) else 'guitar-uniform',data_pixels_per_tick=row_units[0]['time_scale'])
     ratio = row_units[0].get('horizontal_ratio', 1.)
     if ratio < 1:
@@ -394,11 +421,12 @@ def make_reference_row(row_units,charts,native_width):
     for previous, following in zip(row_units, row_units[1:]):
         offsets.append(following['packed_edge'] if following.get('packed_columns') else barline_offset(previous, following, previous['time_scale']))
     offsets.append(right_gutter-(2/printed_scale if printed_scale else 4))
-    variant_staff_offsets = [
+    variant_staff_offsets = {
+        occurrence:
         max(chart_slot([charts[c['key']] for c in v['charts']], tab_top_padding(v['tab']))
-            for u in row_units for v in u.get('variants', [])[i:i+1])
-        for i in range(variant_count)
-    ]
+            for u in row_units for v in u.get('variants', []) if v['pass']==occurrence)
+        for occurrence in variant_passes
+    }
     left=prefix+left_gutter;semantic=[]
     for index,(unit,width) in enumerate(zip(row_units,widths)):
         mx,targets=mapping(unit,width)
@@ -417,6 +445,9 @@ def make_reference_row(row_units,charts,native_width):
         for chart in unit['charts']:
             chart_y=chart_top
             group.append(inline_chart(charts[chart['key']],chart,diagram_anchor(unit,chart,targets),chart_y,ratio))
+        if unit.get('opening_no_chord'):
+            group.append(node('text','N.C.',x=(start+end)/2,y=chart_top+14,font_size=15,
+                              text_anchor='middle',fill='#192321',data_opening_no_chord='true'))
         group.append(styled_tab(unit['tab'],lambda x:mx(x-unit['left']),tab_top,start,end,index==0))
         for p,layer in enumerate(unit['voices']):
             off=float(layer.get('x'))-float(layer.get('viewBox').split()[0])-unit['left']
@@ -440,33 +471,43 @@ def make_reference_row(row_units,charts,native_width):
             draw_start = previous is None or p >= len(previous['voices'])
             replace_vocal_barlines(copied, (start, end) if draw_start else (end,))
             group.append(copied)
-            if len(unit['voices'])>1 and (index==0 or len(row_units[index-1]['voices'])!=len(unit['voices'])):group.append(node('text',f'{p+1}.',x=-16 if index==0 else 0,y=voice_top+p*(vheight+6)+20+shifts[p],font_size=16,fill='#111',data_pass_label=p+1))
+            if len(unit['voices'])>1 and (index==0 or len(row_units[index-1]['voices'])!=len(unit['voices'])):
+                # A raised grace note can occupy the usual pass-number position
+                # directly above the first digit. Use the inset at the row edge.
+                x=-16 if index==0 else 0
+                if index==0 and any(g.get('data-grace')=='true' and
+                                    float(g.find(NS+'text').get('x')) < 20 for g in copied.iter(NS+'g')):
+                    x=start+4
+                group.append(node('text',f'{p+1}.',x=x,y=voice_top+p*(vheight+6)+20+shifts[p],
+                                  font_size=16,fill='#111',data_pass_label=p+1))
         for e in unit['extras']:
             if e.get('data-unpitched-lyric') is not None or e.get('data-pitch-motion') is not None:
                 copied=deepcopy(e);copied.set('x',f'{mx(float(e.get("x"))-unit["left"]):g}');copied.set('y',f'{voice_bottom+22:g}');copied.set('font-size','21');group.append(monochrome(copied))
         for e in unit['extras']:
             if e.get('data-pass-label') is None and e.get('data-unpitched-lyric') is None and e.get('data-pitch-motion') is None:
                 copied=deepcopy(e);copied.set('x',f'{mx(float(e.get("x"))-unit["left"]):g}');copied.set('y',f'{chart_top-5:g}');copied.set('font-size','20');group.append(monochrome(copied))
-        for vi,variant in enumerate(unit.get('variants',[])):
-            top=voice_bottom+extra_tail+route_tail+12+vi*variant_slot
+        for variant in unit.get('variants',[]):
+            occurrence = variant['pass']
+            top=voice_bottom+extra_tail+route_tail+12+variant_band[occurrence]*variant_slot
             group.append(node('text',f"第{variant['pass']}遍用下方奏法（第{variant['source_measure']-unit['pickup_offset']}小节）",x=width/2,y=top+18,font_size=17,text_anchor='middle',fill='#111',data_variant_caption=variant['source_measure']))
             alt_group=node('g',data_variant_source_measure=variant['source_measure'],data_variant_canonical_measure=unit['number'],data_variant_pass=variant['pass'])
             for chart in variant['charts']:alt_group.append(inline_chart(charts[chart['key']],chart,diagram_anchor(unit,chart,targets),top+25,ratio))
-            draw_start = previous is None or vi >= len(previous.get('variants', []))
-            alt_group.append(styled_tab(variant['tab'],lambda x:mx(x+variant['offset']),top+25+variant_staff_offsets[vi],start,end,draw_start))
+            draw_start = previous is None or all(v['pass'] != occurrence for v in previous.get('variants', []))
+            alt_group.append(styled_tab(variant['tab'],lambda x:mx(x+variant['offset']),top+25+variant_staff_offsets[occurrence],start,end,draw_start))
             group.append(alt_group)
         for mark in unit['markers']:
             kind=mark['kind']
-            group.append(node('g',data_print_marker=kind,data_at_measure=unit['number'],data_first=mark['first'],data_last=mark['last'],data_target=mark.get('target') or ''))
+            marker=node('g',data_print_marker=kind,data_at_measure=unit['number'],data_first=mark['first'],data_last=mark['last'],data_target=mark.get('target') or '')
+            group.append(marker)
             if kind in ('segno','coda'):
-                draw_repeat(group,kind,4,21,mark['text']);group.append(node('text',mark['text'],x=32,y=38,font_size=21,fill='#111'))
+                draw_repeat(marker,kind,4,18,mark['text']);marker.append(node('text',mark['text'],x=32,y=34,font_size=21,fill='#111'))
             elif kind in ('ds','to_coda','fine'):
-                draw_repeat(group,kind,width-2,voice_bottom+extra_tail+2,mark['text'],True)
+                draw_repeat(marker,kind,width-2,voice_bottom+extra_tail+2,mark['text'],True)
             elif kind in ('repeat_start','repeat_end'):
                 x=start if kind=='repeat_start' else end
                 inside=x+(6 if kind=='repeat_start' else -6)
-                group.append(node('line',x1=inside,y1=tab_top,x2=inside,y2=tab_top+STAFF_HEIGHT,stroke='#111',stroke_width=1.6))
-                for yy in (1.6*STRING_GAP,2.65*STRING_GAP):group.append(node('circle',cx=x+(12 if kind=='repeat_start' else -12),cy=tab_top+yy,r=2,fill='#111'))
+                marker.append(node('line',x1=inside,y1=tab_top,x2=inside,y2=tab_top+STAFF_HEIGHT,stroke='#111',stroke_width=1.6))
+                for yy in (1.6*STRING_GAP,2.65*STRING_GAP):marker.append(node('circle',cx=x+(12 if kind=='repeat_start' else -12),cy=tab_top+yy,r=2,fill='#111'))
         root.append(group);left+=width
         semantic.append({'number':unit['number'],'allocated_width':width,'source_width':unit['width'],'anchor_positions':[[x,targets[x]] for x in unit['centers']],'diagram_count':len(unit['charts']),'time_duration':unit['time_duration'],'pixels_per_tick':unit['time_scale'],'figure_widths':unit.get('figure_widths',{}),'time_anchors':[[x,unit.get('source_clock_points',unit['clock_points'])[x],targets[x]] for x in unit['centers']]})
     for y in (i*STRING_GAP for i in range(6)):root.append(node('line',x1=0,y1=tab_top+y,x2=prefix+left_gutter+offsets[0],y2=tab_top+y,stroke='#111',stroke_width=1.05))
@@ -479,10 +520,10 @@ def make_reference_row(row_units,charts,native_width):
         start=prefix+left_gutter+sum(widths[:selected[0]])+offsets[selected[0]]+3
         end=prefix+left_gutter+sum(widths[:selected[-1]+1])+offsets[selected[-1]+1]-3
         bracket=node('g',data_volta_kind=kind,data_first=first,data_last=last)
-        bracket.append(node('line',x1=start,y1=28,x2=end,y2=28,stroke='#111',stroke_width=1.5))
-        if row_units[selected[0]]['number']==first:bracket.append(node('line',x1=start,y1=28,x2=start,y2=43,stroke='#111',stroke_width=1.5))
-        if row_units[selected[-1]]['number']==last:bracket.append(node('line',x1=end,y1=28,x2=end,y2=43,stroke='#111',stroke_width=1.5))
-        bracket.append(node('text',kind.rsplit('_',1)[-1]+'.',x=start+6,y=49,font_size=21,fill='#111'))
+        bracket.append(node('line',x1=start,y1=14,x2=end,y2=14,stroke='#111',stroke_width=1.5))
+        if row_units[selected[0]]['number']==first:bracket.append(node('line',x1=start,y1=14,x2=start,y2=28,stroke='#111',stroke_width=1.5))
+        if row_units[selected[-1]]['number']==last:bracket.append(node('line',x1=end,y1=14,x2=end,y2=28,stroke='#111',stroke_width=1.5))
+        bracket.append(node('text',kind.rsplit('_',1)[-1]+'.',x=start+6,y=34,font_size=21,fill='#111'))
         root.append(bracket)
     root.append(node('line',x1=0,y1=tab_top,x2=0,y2=voice_bottom-6,stroke='#111',stroke_width=1.15))
     return root,height,semantic

@@ -39,8 +39,10 @@ def line(x,y,x2,y2,width=.45,attrs=''):
 
 
 def diagram(grip,center,y,bar,at,caption):
-    frets={int(s):f for s,f in grip['frets'].items()};pos=min((f for f in frets.values() if f>0),default=1)
-    pos=1 if max(frets.values())<=4 else pos
+    from approved_guitar_grips import diagram_start_fret, require_printed
+    frets={int(s):f for s,f in grip['frets'].items()}
+    row=require_printed(grip['name'], ((s, frets.get(s, -1)) for s in range(6, 0, -1)), f'印刷小节 {bar}，拍位 {at}')
+    pos=diagram_start_fret(frets)
     cells=max(4,max(frets.values())-pos+1)
     el=[txt(17.5,7,grip['name'],8.5,bold=True,attrs='class="chord" data-chord-label="true"')]
     if caption:
@@ -52,8 +54,10 @@ def diagram(grip,center,y,bar,at,caption):
         if f<=0:el.append(txt(x,13.8,'○' if f==0 else '×',5.5,attrs=f'class="string-status" data-string="{s}"'))
         else:
             dot_y=15+(f-pos+.5)*GRID_HEIGHT/cells;el.append(f'<circle cx="{x}" cy="{dot_y:.2f}" r="1.8" class="pressed-string" data-string="{s}"/>')
-    for f in range(cells+1):el.append(line(5,15+GRID_HEIGHT*f/cells,5+GRID_WIDTH,15+GRID_HEIGHT*f/cells,.55,'class="fret-line"'))
-    barre=grip.get('barre')
+    for f in range(cells+1):
+        width=1.2 if f==0 and pos==1 else .55
+        el.append(line(5,15+GRID_HEIGHT*f/cells,5+GRID_WIDTH,15+GRID_HEIGHT*f/cells,width,'class="fret-line"'))
+    barre=row['横按'] if row is not None else grip.get('barre')
     if barre:
         low,high,fret=barre
         bar_y=15+(fret-pos+.5)*GRID_HEIGHT/cells
@@ -118,9 +122,18 @@ def paginate(heights,first_capacity,body_capacity,removable=None):
 PLACE_LABELS = """() => {
  const px=96/25.4;
  const box=e=>e.getBoundingClientRect();
+ const defaultOffsets=[-.6,-1,-1.6,-2.2,-2.8,-3.4,-4,-4.6,-5.2];
+ // Keep established positions first. Narrow gaps between a diagram and string 1
+ // can fit the label between two of the original baseline heights.
+ const intermediateOffsets=Array.from({length:47},(_,i)=>-(6+i)/10)
+   .filter(offset=>!defaultOffsets.includes(offset));
+ // If the tab and a chord diagram fill the usual lane, try higher baselines.
+ // Keep the same row-boundary and ink-clearance checks for every position.
+ const higherOffsets=Array.from({length:220},(_,i)=>-(53+i)/10);
+ const offsets=defaultOffsets.concat(intermediateOffsets,higherOffsets);
  for(const row of document.querySelectorAll('.score-staff,.music-row>svg')){
    const bars=[...row.querySelectorAll('[data-bar],[data-alt-bar],[data-measure-label]')];
-   const obstacles=[...row.querySelectorAll('.grip,[data-inline-chart],.navigation text,[data-volta-kind], [data-tab], [data-note-id] text,[data-shared-tab] circle')].map(box);
+   const obstacles=[...row.querySelectorAll('.grip,[data-inline-chart],.navigation text,[data-volta-kind] line,[data-volta-kind] text,[data-print-marker] path,[data-print-marker] circle,[data-print-marker] text,[data-tab],[data-note-id] text,[data-shared-tab] circle,[data-technique-id]')].map(box);
    let precedingInk;
    for(let j=0;j<bars.length;j++){
      const label=bars[j],ctm=label.getScreenCTM(),x=+(label.dataset.originX??label.getAttribute('x')),y=+(label.dataset.originY??label.getAttribute('y'));
@@ -128,7 +141,7 @@ PLACE_LABELS = """() => {
      const origin=new DOMPoint(x,y).matrixTransform(ctm);
      const right=j+1<bars.length?new DOMPoint(+(bars[j+1].dataset.originX??bars[j+1].getAttribute('x')),0).matrixTransform(bars[j+1].getScreenCTM()).x:box(row).right;
      let ok=false;
-     for(const dy of [-.6,-1,-1.6,-2.2,-2.8,-3.4,-4,-4.6,-5.2]){
+     for(const dy of offsets){
        for(let shift=0;shift<=Math.min(16,(right-origin.x)/px*.5)+.01;shift+=.4){
          label.setAttribute('x',x+shift*px/ctm.a);label.setAttribute('y',y+dy*px/ctm.d);
          const b=box(label);

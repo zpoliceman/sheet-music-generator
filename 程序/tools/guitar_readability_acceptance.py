@@ -115,7 +115,7 @@ def _protected_content(project, baseline):
             'scope': '器乐必要时间规整另审；音高／弦品／力度／身份及人声原钟完整保护'}
 
 
-def _xml_notes(path, timeline):
+def _xml_notes(path, timeline, exact_releases=False):
     # 吉他编配规则与统一验收修复：新增独立解释XML游标、和声音与延音链，回读实际持续范围。
     root = ET.parse(path).getroot()
     measures = root.findall('part/measure')
@@ -143,6 +143,14 @@ def _xml_notes(path, timeline):
                 cursor += duration
             maximum = max(maximum, start + duration)
             kind = node.findtext('type')
+            if exact_releases:
+                from score_export import DURATIONS
+                shape = next((ticks for ticks,k,dots in DURATIONS if k==kind and dots==len(node.findall('dot'))),0)
+                actual_count = int(node.findtext('time-modification/actual-notes','1'))
+                normal_count = int(node.findtext('time-modification/normal-notes','1'))
+                if (min(actual_count,normal_count)<=0 or
+                        shape*normal_count != duration*actual_count):
+                    errors.append('xml_notated_time_differs_from_duration:'+str(node.get('id')))
             if kind in ('32nd', '64th', '128th', '256th', '512th', '1024th') or 0 < duration < 120:
                 short.append({'measure': measure.get('number'), 'id': node.get('id'), 'type': kind,
                               'duration_ticks': duration, 'rest': node.find('rest') is not None})
@@ -179,7 +187,7 @@ def _xml_notes(path, timeline):
             errors.append('xml_bar_duration_mismatch:' + str(actual['number']))
     if pending:
         errors.append('xml_unclosed_tie_chain')
-    return output, {'valid': not errors and not short, 'errors': errors, 'sub_sixteenth_fragments': short,
+    return output, {'valid': not errors and (exact_releases or not short), 'errors': errors, 'sub_sixteenth_fragments': short,
                     'actual_note_intervals': len(output), 'measure_count': len(measures)}
 
 
@@ -248,7 +256,10 @@ def _actual_repeat_print(project, folder, plan):
     # 吉他编配规则闭环修复：修改旧只解码legacy折叠TAB的缺口；新版主阅读谱也必须读真实字形和横梁。
     # if not modern:
     if modern:
-        timeline = actual_timeline(project['accepted_vocal_project'])
+        from guitar_repeat_variants import block_variants, validate_variant_tabs
+
+        from guitar_variable_repeat import measure_timeline
+        timeline = measure_timeline(project)
         arrangement = project['arrangements']['guitar']
         blocks = {block['id']: block for block in plan['blocks']}
         decoded_rows = []
@@ -257,12 +268,15 @@ def _actual_repeat_print(project, folder, plan):
                 spans = [(timeline[blocks[identity]['canonical_first'] - 1]['start_tick'],
                           timeline[blocks[identity]['canonical_last'] - 1]['end_tick']) for identity in line]
                 # 相似长段复用与默认阅读修复：新增每行真实变奏也必须从可见数字／x和图式独立读回。
-                from guitar_repeat_variants import block_variants
                 spans += [(timeline[v['source_measure']-1]['start_tick'],timeline[v['source_measure']-1]['end_tick'])
                           for identity in line for v in block_variants(plan,blocks[identity])]
                 # 吉他编配规则闭环修复：新增按实际印刷来源选音，复用隐藏的第二遍音符不误算成漏音。
-                printed = {**arrangement, 'notes': [n for n in arrangement['notes']
-                                                    if any(a <= n['start_tick'] < b for a, b in spans)]}
+                # 每一行只携带实际印出的小节。音符与两层动作要使用相同的区间。
+                printed = dict(arrangement)
+                for field in ('notes','default_pattern_actions','selected_pattern_actions'):
+                    if field in arrangement:
+                        printed[field] = [n for n in arrangement[field]
+                                          if any(a <= n['start_tick'] < b for a, b in spans)]
                 _, decoded = _modern_tab_rows([path], printed)
                 decoded_rows.append({'file': path.name, **decoded})
             except (KeyError, ValueError, TypeError, IndexError, AttributeError) as exc:
@@ -274,7 +288,6 @@ def _actual_repeat_print(project, folder, plan):
                                      'scope': 'printed_canonical_actual_frets_grips_strings_and_rhythm_beams'}
         result['errors'].extend(content_errors)
         # 相似长段复用与默认阅读修复：新增文件和主页面一致之外，还核验变奏真实来源／可见替换说明。
-        from guitar_repeat_variants import validate_variant_tabs
         variant_check=validate_variant_tabs(project,plan,rows)
         result['explicit_variants']=variant_check
         result['errors'].extend(variant_check['errors'])
@@ -301,6 +314,7 @@ def _actual_repeat_print(project, folder, plan):
 # 吉他编配规则闭环修复：新增新版TAB也读可见数字／x和真实指型黑点，不单凭隐藏data-fret通过。
 def _modern_tab_rows(paths, arrangement):
     from guitar_chord_diagrams import read_diagram, left_hand_fret
+    from approved_guitar_grips import diagram_start_fret
     ns = '{http://www.w3.org/2000/svg}'
     observed, errors = Counter(), []
     plans = {d['id']: d for d in arrangement.get('fingering_diagrams', [])}
@@ -317,14 +331,14 @@ def _modern_tab_rows(paths, arrangement):
             try:
                 chart = read_diagram(node); plan = plans[chart['plan_id']]
                 if (chart['frets'] != {s: plan['frets'].get(str(s), -1) for s in range(1, 7)}
-                        or chart['barre'] != plan.get('barre') or chart['position'] != plan['position']
+                        or chart['barre'] != plan.get('barre') or chart['position'] != diagram_start_fret(plan['frets'])
                         or not plan['start_tick'] <= chart['start_tick'] < chart['end_tick'] <= plan['end_tick']):
                     errors.append('visible_modern_grip_differs_from_arrangement:' + chart['plan_id'])
                 charts.append(chart)
             except (KeyError, ValueError, TypeError, AttributeError) as exc:
                 errors.append('visible_modern_grip_invalid:' + str(exc))
         for node in root.iter(ns + 'g'):
-            if not node.get('data-string'):
+            if not node.get('data-string') or node.get('data-technique-id'):
                 continue
             try:
                 identity = node.get('data-note-id'); string = int(node.get('data-string')); tick = int(node.get('data-start-tick'))
@@ -385,7 +399,17 @@ def _actual_artifacts(project, output_dir, timeline, repeat_plan=None):
     if missing:
         return {'valid': False, 'errors': ['artifact_missing:' + name for name in missing]}
     notes = project['arrangements']['guitar']['notes']
-    actual, xml = _xml_notes(folder / 'score.musicxml', timeline)
+    actual, xml = _xml_notes(folder / 'score.musicxml', timeline,bool(project.get('instrumental_arrangement_v2')))
+    if project.get('instrumental_arrangement_v2'):
+        from zipfile import BadZipFile,ZipFile
+        try:
+            with ZipFile(folder/'score.mxl') as archive:
+                container=ET.fromstring(archive.read('META-INF/container.xml'))
+                file=container.find('.//{*}rootfile').attrib['full-path']
+                if archive.read(file)!=(folder/'score.musicxml').read_bytes():
+                    errors.append('mxl_musicxml_differ')
+        except (FileNotFoundError,BadZipFile,KeyError,ET.ParseError,AttributeError):
+            errors.append('mxl_invalid_or_missing')
     # 4/4可选右手与实时谱面试听：修改XML回读按独立受审的记谱视图比较，MIDI和保护检查仍使用完整实际余音。
     # expected = Counter((n['pitch_midi'], n['start_tick'], n['end_tick'], n['string'], n['fret']) for n in notes)
     from guitar_pattern_performance import notation_notes
@@ -402,7 +426,10 @@ def _actual_artifacts(project, output_dir, timeline, repeat_plan=None):
     # 4/4可选右手与实时谱面试听：修改实际MIDI回读使用经方向验证的投影，XML仍逐项比较逻辑拍位与延音。
     # wanted = Counter((n['pitch_midi'], n['start_tick'], n['end_tick'], n['velocity']) for n in notes)
     from guitar_pattern_performance import performance_notes
-    wanted = Counter((n['pitch_midi'], n['start_tick'], n['end_tick'], n['velocity']) for n in performance_notes(project['arrangements']['guitar']))
+    from guitar_performance_actions import project_legato
+    guitar = project['arrangements']['guitar']
+    played = project_legato(guitar,performance_notes(guitar))
+    wanted = Counter((n['pitch_midi'], n['start_tick'], n['end_tick'], n['velocity']) for n in played)
     if Counter(midi) != wanted:
         midi_errors.append('midi_actual_notes_differ_from_project')
     for extra_path in midi_paths[1:]:
@@ -464,7 +491,81 @@ def _actual_artifacts(project, output_dir, timeline, repeat_plan=None):
     return report
 
 
+def _v2_digest(project):
+    return fingerprint([music_payload(project),project.get('instrumental_arrangement_v2'),
+                        project.get('harmony_v2'),project.get('instrumental_rhythm_v2')])
+
+
+def _has_final_policy(project):
+    guitar=project['arrangements']['guitar']
+    return (bool(project.get('instrumental_arrangement_v2') or guitar.get('instrumental_arrangement_v2'))
+            or any(n.get('instrumental_arrangement_v2') for n in guitar['notes']))
+
+
+def _check_historical_score(project):
+    from guitar_section_patterns import assess_section_patterns
+    from source_accompaniment_quality import validate_source_coverage
+    checks=[assess_section_patterns(project),validate_source_coverage(project['shared_analysis'],
+            project['accepted_vocal_project'],project['arrangements'])]
+    if project.get('guitar_source_bass_acceptance') or project.get('guitar_readability_revision'):
+        from guitar_source_bass_acceptance import require_changed_bass_source
+        require_changed_bass_source(project,project.get('guitar_source_bass_acceptance'))
+    if project.get('bar_boundary_revision'):
+        from reviewed_bar_boundaries import verify_revision
+        verify_revision(project)
+    if project['accepted_vocal_project'].get('meter_unit_correction'):
+        from meter_unit_entry import verify_projected_shared
+        verify_projected_shared(project)
+    errors=[e for check in checks if not check['valid'] for e in check['errors']]
+    if errors:
+        raise ValueError('定稿前的固定型或原声覆盖重放不符：'+str(errors[:6]))
+
+
+def _assess_final_guitar(project,repeat_plan,output_dir,baseline,require_repeat):
+    from accompaniment_analysis import SongClock
+    from accompaniment_arrange import validate_playability
+    from guitar_variable_repeat import measure_timeline,validate_repeat_plan
+    from instrumental_finalization_v2 import replay_final_project
+    from instrumental_rhythm_v2 import _verify_final_attacks
+    from guitar_phrase_repeat import validate_route_evidence
+    guitar=project['arrangements']['guitar']
+    vocal=project['accepted_vocal_project']
+    errors=[]
+    replay,history=replay_final_project(project['shared_analysis'],vocal,guitar,check_predecessor=_check_historical_score)
+    final=project['instrumental_arrangement_v2']
+    if (fingerprint(final)!=fingerprint(replay['instrumental_arrangement_v2']) or
+            fingerprint(project['harmony_v2']['measures'])!=fingerprint(replay['harmony_v2']['measures']) or
+            project['harmony_v2']['digest']!=replay['harmony_v2']['digest'] or
+            project['instrumental_rhythm_v2']['arrangement_digest']!=replay['instrumental_rhythm_v2']['arrangement_digest']):
+        errors.append('final_instrumental_report_or_harmony_differs_from_replay')
+    _verify_final_attacks(project,final)
+    physical=validate_playability(guitar,SongClock(vocal))
+    errors.extend(physical['errors'])
+    if baseline:
+        protection=_protected_content(project,baseline)
+        errors.extend(protection['errors'])
+    if repeat_plan:
+        if repeat_plan.get('adapter_version') or repeat_plan.get('actual_measure_timeline'):
+            repeat=validate_repeat_plan(repeat_plan,project)
+        else:
+            from guitar_repeat_plan import validate_repeat_plan as validate_legacy
+            repeat=validate_legacy(repeat_plan,project['shared_analysis'],vocal,guitar)
+        if not repeat['valid']:
+            errors.append('repeat_plan_invalid')
+        errors.extend(validate_route_evidence(repeat_plan,vocal)['errors'])
+    elif require_repeat:
+        errors.append('repeat_planner_not_run')
+    artifacts=_actual_artifacts(project,output_dir,measure_timeline(project),repeat_plan) if output_dir else {}
+    errors.extend(artifacts.get('errors',[]))
+    return dict(version=POLICY['version'],policy=deepcopy(POLICY),valid=not errors,errors=errors,
+                status='failed' if errors else 'passed',stage='export' if output_dir else 'arrangement_and_repeat',
+                input_music_sha256=_v2_digest(project),historical_voice_plan=history,
+                physical_playability=physical,artifacts=artifacts)
+
+
 def assess_guitar_readability(project, repeat_plan=None, output_dir=None, baseline_project=None, require_repeat=True):
+    if _has_final_policy(project):
+        return _assess_final_guitar(project,repeat_plan,output_dir,baseline_project,require_repeat)
     # 吉他编配规则与统一验收修复：新增统一实际验收；require_repeat=False仅用于编配中间阶段，不能作最终交付证明。
     from accompaniment_analysis import SongClock
     from accompaniment_arrange import validate_playability
@@ -627,6 +728,13 @@ def assess_guitar_readability(project, repeat_plan=None, output_dir=None, baseli
 
 
 def require_guitar_readability(project, assessment, final=True):
+    if _has_final_policy(project):
+        if (assessment.get('policy')!=POLICY or not assessment.get('valid') or assessment.get('errors')
+                or not assessment.get('historical_voice_plan',{}).get('instrumental_arrangement_replayed')
+                or _v2_digest(project)!=assessment.get('input_music_sha256')
+                or (final and (assessment.get('stage')!='export' or not assessment.get('artifacts',{}).get('valid')))):
+            raise ValueError('定稿器乐的重放、可弹性或实际导出回读未通过')
+        return True
     # 局部两拍过渡听辨修订：新增放行时核对完整来源，派生边界不得被未校验字段冒充。
     if project.get('bar_boundary_revision'):
         from reviewed_bar_boundaries import verify_revision

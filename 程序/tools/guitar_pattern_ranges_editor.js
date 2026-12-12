@@ -2,20 +2,34 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
+  if(!window.rightSongPlayer || !window.GuitarPatternPicker){
+    $('source-note').textContent='播放器或编辑控件加载失败，请重新打开右手选择页面。';
+    const retry=$('retry-load')||document.createElement('button');
+    retry.textContent='重新打开';retry.hidden=false;retry.onclick=()=>location.reload();
+    if(!retry.isConnected)$('source-note').after(retry);
+    return;
+  }
   const state={catalogue:[],project:null,projectId:'',ranges:[],activeId:'',durations:null,
     configurations:[],configuration:null,sequence:0,timer:null,controller:null,preview:null,saving:false,
     marks:[],frame:0,full:null,savedPlan:''};
   // 初始默认完整谱与歌词对照：新增轻量来源地址及对照谱状态，与修改快照分别保存。
   state.projects=[];
   state.reference={projectId:'',url:null,ready:false,measure:null};
-  window.guitarPrintContext=()=>({project_id:state.projectId,version:state.full?.version||null,revision:state.full?.revision||null,needs_save:state.full?JSON.stringify(plan())!==state.savedPlan:!!state.preview?.music_changed,saving:state.saving});
+  const player=window.rightSongPlayer;
+  window.guitarPrintContext=()=>({ready:!!state.preview && !state.saving, project:state.projectId});
   const notifyPrint=()=>window.dispatchEvent(new Event('guitar-print-context'));
   const labels={120:'十六分',240:'八分',360:'附点八分',480:'四分',720:'附点四分',960:'二分',1440:'附点二分',1920:'全音符'};
   // 右手选择后主谱实时可见更新：保留旧隐藏在下方的状态，主谱旁同步显示实际结果／失败。
   // const message=(text,error=false)=>{$('status').textContent=text;$('status').dataset.error=String(error);};
-  const message=(text,error=false)=>{
+  const message=(text,error=false,otherConflicts=[])=>{
     $('status').textContent=text;$('status').dataset.error=String(error);
     $('visible-status').textContent=error?'当前选择未应用：'+text:text;$('visible-status').dataset.error=String(error);
+    const details=$('chord-conflicts');
+    details.hidden=!otherConflicts.length;details.open=false;
+    details.querySelector('summary').textContent=otherConflicts.length?'查看其余 '+otherConflicts.length+' 处问题':'';
+    details.querySelector('ul').replaceChildren(...otherConflicts.map(problem=>{
+      const item=document.createElement('li');item.textContent=problem;return item;
+    }));
     if(error)$('default-score-panel').dataset.busy='false';
   };
   const active=()=>state.ranges.find(row=>row.id===state.activeId);
@@ -36,7 +50,12 @@
   async function api(path,body,signal){
     const response=await fetch(path,{method:body?'POST':'GET',signal,
       headers:body?{'Content-Type':'application/json','X-Editor-Token':window.EDITOR_TOKEN}:{},body:body?JSON.stringify(body):undefined});
-    const result=await response.json();if(!response.ok)throw new Error(result.error||'请求失败');return result;
+    const result=await response.json();
+    if(!response.ok){
+      const error=new Error(result.error||'请求失败');
+      error.otherConflicts=result.other_conflicts||[];throw error;
+    }
+    return result;
   }
   function choice(){
     return !$('pattern').value?null:{pattern_id:$('pattern').value,note_value:$('note-value').value,
@@ -44,22 +63,14 @@
   }
   function plan(){return {version:1,ranges:clone(state.ranges)};}
   function invalidate(){
-    state.sequence++;state.preview=null;$('save').disabled=true;$('play').disabled=true;
+    state.sequence++;state.preview=null;player.invalidate();notifyPrint();
     // 多区间右手配置与网页完整成品：新增范围变化时清除旧的应用结论。
     $('applied-summary').textContent='等待当前设置的预览结果…';
-    $('audio').pause();$('audio').removeAttribute('src');$('audio').load();cancelAnimationFrame(state.frame);
-    for(const mark of state.marks)mark.remove();state.marks=[];
     state.controller?.abort();clearTimeout(state.timer);
     // 右手选择后主谱实时可见更新：新增等待状态，避免旧主谱在编译期间被误认为当前选择已生效。
     $('default-score-panel').dataset.busy='true';
   }
-  function markDirty(){
-    notifyPrint();
-    const dirty=!!state.savedPlan&&JSON.stringify(plan())!==state.savedPlan;
-    $('save-note').textContent=dirty?'有未保存的调整；下方仍为上次保存的完整版本。':'保存后可以试听整曲。选择已保存的曲谱并生成 PDF 后，可从《全部乐谱》打开。';
-    $('save-note').dataset.dirty=String(dirty);
-    if(state.full)$('full-note').textContent=dirty?'当前选择尚未保存；这里显示上次保存的完整曲谱与整曲音频。':'已保存此套配置；下方为全部小节及完整原曲时长的试听。';
-  }
+  function markDirty(){notifyPrint();}
   function availablePatterns(){
     const previous=$('pattern').value;$('pattern').replaceChildren(new Option('保持原有演奏',''));
     for(const p of state.catalogue)if($('family').value==='all'||p.family===$('family').value)$('pattern').add(new Option(p.name,p.id));
@@ -180,8 +191,7 @@
     try{
       const result=await api('/api/preview',{project_id:state.projectId,plan:plan(),first_measure:Number($('preview-measure').value)||null},state.controller.signal);
       if(sequence!==state.sequence)return;
-      state.preview=result;notifyPrint();$('preview').innerHTML=result.svg;$('audio').src=result.audio_url;$('play').disabled=false;
-      $('save').disabled=!result.music_changed||state.saving;
+      state.preview=result;player.setTrack(result.guitar_track);notifyPrint();$('preview').innerHTML=result.svg;
       $('preview-range').textContent=`第${result.display_first_measure}–${result.display_last_measure}小节 · ${result.duration_seconds.toFixed(1)}秒`;
       const requested=new Set(state.ranges.filter(r=>r.choice).flatMap(r=>Array.from({length:r.end_measure-r.start_measure+1},(_,i)=>r.start_measure+i+offset())));
       const kept=[...requested].filter(m=>!result.arranged_measures.includes(m)).map(m=>m-offset());
@@ -192,7 +202,12 @@
       // message(result.music_changed?'局部预览已更新；保存后生成完整曲谱与音频':'沿用当前曲谱');
       const shown=paintVisibleScore(result);
       message(shown?visibleScoreMessage(result):'正在加载当前主谱…');
-    }catch(error){if(error.name!=='AbortError'&&sequence===state.sequence)message(error.message,true);}
+    }catch(error){
+      if(error.name!=='AbortError'&&sequence===state.sequence){
+        $('applied-summary').textContent='当前选择未应用。'+error.message;
+        message(error.message,true,error.otherConflicts);
+      }
+    }
   }
 
   // 多区间右手配置与网页完整成品：新增配置载入／复制及实际完整页面展示，不拼接另一套音乐。
@@ -202,7 +217,7 @@
     $('configuration').value=selected;$('load-configuration').disabled=!selected;
   }
   function clearFull(){
-    $('full-result').hidden=true;$('full-score').src='about:blank';$('saved-link').hidden=true;state.full=null;state.savedPlan='';notifyPrint();
+    state.full=null;state.savedPlan='';notifyPrint();
   }
   // 初始默认完整谱与歌词对照：新增读取已有完整谱，首次打开与切歌即展示，不依赖选型／保存。
   function showDefault(identity,source){
@@ -218,7 +233,7 @@
   // 右手选择后主谱实时可见更新：新增同一主谱的当前音符／完整歌词替换，原谱只保存在内存供撤销。
   function visibleScoreMessage(result){
     const names=[...new Set(state.ranges.filter(r=>r.choice).map(r=>state.catalogue.find(p=>p.id===r.choice.pattern_id)?.name).filter(Boolean))];
-    return result.music_changed?`主谱已更新：${names.join('、')} · 已应用${result.arranged_measures.length}小节；可直接试听，保存后另存整曲。`:'当前为默认演奏；选择手型后主谱会直接更新。';
+    return result.music_changed?`主谱已更新：${names.join('、')} · 已应用${result.arranged_measures.length}小节；可试听整曲。`:'当前为默认演奏；选择手型后主谱会直接更新。';
   }
   function paintVisibleScore(result=state.preview){
     const reference=state.reference;
@@ -274,24 +289,11 @@
     style.textContent+='.score-row header a{display:none!important}';
     // 右手选择后主谱实时可见更新：新增原行快照用于清空／恢复，不通过重载覆盖正在编辑的新主谱。
     reference.originalRows=[...doc.querySelectorAll('.score-row')].map(row=>row.outerHTML).join('');
-    doc.head.append(style);reference.ready=true;$('default-score-status').textContent='默认完整谱已显示，可滚动查看歌词与小节。';
+    doc.head.append(style);player.bindScore(doc);reference.ready=true;$('default-score-status').textContent='默认完整谱已显示，可滚动查看歌词与小节。';
     if(reference.measure!==null)pointDefault(reference.measure,true);
     if(state.preview&&paintVisibleScore())message(visibleScoreMessage(state.preview));
   });
   $('default-measure').addEventListener('change',()=>pointDefault(Number($('default-measure').value),true));
-  function showFull(result,name){
-    $('audio').pause();state.full=result;$('full-result').hidden=false;$('full-title').textContent=(name?name+' · ':'')+'完整曲谱与整曲试听';
-    $('full-score').src=result.score_url;$('reading-link').href=result.reading_url;$('saved-link').href=result.url;$('saved-link').hidden=false;markDirty();
-  }
-  function resizeScore(){
-    try{const main=$('full-score').contentDocument?.querySelector('main');if(main)$('full-score').style.height=Math.max(950,Math.ceil(main.getBoundingClientRect().height)+64)+'px';}catch(_error){/* 同源完整成品加载后重试。 */}
-  }
-  let scoreObserver;
-  $('full-score').addEventListener('load',()=>{
-    scoreObserver?.disconnect();const doc=$('full-score').contentDocument,main=doc?.querySelector('main');if(!main)return;
-    resizeScore();scoreObserver=new ResizeObserver(resizeScore);scoreObserver.observe(main);doc.fonts?.ready.then(resizeScore);
-    for(const audio of doc.querySelectorAll('audio'))audio.addEventListener('play',()=>{$('audio').pause();});
-  });
   function newConfiguration(){
     invalidate();state.configuration=null;$('configuration-name').value='';$('configuration').value='';$('load-configuration').disabled=true;
     const measures=state.project.eligible_measures;
@@ -299,13 +301,17 @@
     state.activeId=state.ranges[0]?.id||'';clearFull();renderRanges();setChoice(null);previewAt(active());changed(false);
   }
   async function loadProject(){
-    invalidate();loading(true);clearFull();state.projectId=$('project').value;state.project=null;state.ranges=[];state.activeId='';renderRanges();setChoice(null);
+    $('retry-load').hidden=true;$('draft-note').hidden=true;
+    $('source-note').textContent='正在读取曲谱…';
+    invalidate();player.setSong(null);$('save-directory').textContent='';loading(true);clearFull();state.projectId=$('project').value;state.project=null;state.ranges=[];state.activeId='';renderRanges();setChoice(null);
     state.configurations=[];state.configuration=null;populateConfigurations();$('configuration-name').value='';
     // 初始默认完整谱与歌词对照：新增先从轻量列表显示原谱，完整来源校验仍按原编辑流程执行。
     showDefault(state.projectId,state.projects.find(project=>project.id===state.projectId));
     message('正在读取曲谱…');const sequence=state.sequence,identity=state.projectId;
     try{
-      const info=await api('/api/project?id='+encodeURIComponent(identity));if(sequence!==state.sequence)return;state.project=info;
+      const info=await api('/api/project?id='+encodeURIComponent(identity));if(sequence!==state.sequence)return;state.project=info;player.setSong(info.audition);$('save-directory').textContent='保存到 '+info.save_directory;
+      $('draft-note').hidden=!info.draft_needs_review;
+      const url=new URL(location.href);url.searchParams.set('project',identity);history.replaceState(null,'',url);
       // 初始默认完整谱与歌词对照：新增真实小节表完成后的定位选项，快切歌曲的旧响应不能覆盖新谱。
       showDefault(identity,info);$('default-measure').replaceChildren();
       for(let m=1;m<=info.measure_count;m++)$('default-measure').add(new Option(m===1&&offset()?'弱起预备':`第${m-offset()}小节`,String(m)));
@@ -314,11 +320,16 @@
       $('source-note').textContent=`${offset()?'弱起预备＋第1':'第1'}–${maximum()}小节 · ${info.eligible_measures.length}个可选演唱小节`;$('original-link').href=info.original_url;
       const saved=await api('/api/configurations?project_id='+encodeURIComponent(identity));if(sequence!==state.sequence)return;
       state.configurations=saved.configurations;loading(false);
-      const latest=saved.configurations.find(item=>item.compatible && item.result?.version?.startsWith('song-'));
+      const latest=saved.configurations.find(item=>item.compatible && (item.result?.original || item.result?.version?.startsWith('song-')));
       populateConfigurations(latest?.id||'');
-      if(latest)$('load-configuration').click();else newConfiguration();
-    }catch(error){if(sequence===state.sequence)message(error.message,true);}
+      if(latest && !latest.result?.original)$('load-configuration').click();else {newConfiguration();if(latest)state.configuration=latest;}
+    }catch(error){
+      if(sequence!==state.sequence)return;
+      $('source-note').textContent='这首曲谱读取失败：'+error.message;
+      $('retry-load').hidden=false;message('曲谱读取失败，可在上方重试。',true);
+    }
   }
+  $('retry-load').onclick=loadProject;
   $('configuration').addEventListener('change',()=>{$('load-configuration').disabled=!$('configuration').value;});
   $('load-configuration').addEventListener('click',()=>{
     const item=state.configurations.find(item=>item.id===$('configuration').value);if(!item?.compatible)return;
@@ -326,7 +337,7 @@
     // 多区间右手配置与网页完整成品：新增旧段落快照的兼容载入，不静默丢掉已有右手选择。
     state.ranges=item.plan.ranges?clone(item.plan.ranges):state.project.sections.map(section=>({id:newId(),start_measure:section.measures[0]-offset(),end_measure:section.measures.at(-1)-offset(),choice:item.plan.sections?.find(s=>s.section_id===section.id)?.choice??item.plan.default??null}));
     state.activeId=state.ranges[0]?.id||'';renderRanges();setChoice(active()?.choice);previewAt(active());state.savedPlan=JSON.stringify(plan());
-    if(item.result)showFull(item.result,item.name);changed(false);$('configuration-note').textContent='已载入此套配置。保留名称会更新本套配置；修改名称会另存为另一套。新谱生成成功后会替换这首歌的上一次选法成品。';
+    state.full=item.result;changed(false);$('configuration-note').textContent='已载入此套配置。保留名称会更新本套配置；修改名称会另存为另一套。新谱生成成功后会替换这首歌的上一次选法成品。';
   });
   $('new-configuration').addEventListener('click',newConfiguration);
   $('configuration-name').addEventListener('input',markDirty);
@@ -363,46 +374,51 @@
   // $('preview-measure').addEventListener('change',()=>{invalidate();schedule();});
   $('preview-measure').addEventListener('change',()=>{pointDefault(Number($('preview-measure').value));invalidate();schedule();});
   $('reset').addEventListener('click',()=>{state.ranges=[];state.activeId='';renderRanges();setChoice(null);changed(false);});
-  $('play').addEventListener('click',async()=>{try{$('audio').currentTime=0;await $('audio').play();}catch(_error){message('请点击音频控件开始试听',true);}});
-
-  // 多区间右手配置与网页完整成品：新增保留原真实源秒数游标，短试听与完整成品播放互斥。
-  function animate(){
-    for(const mark of state.marks)mark.remove();state.marks=[];const audio=$('audio'),preview=state.preview;if(!preview||audio.paused)return;
-    const seconds=preview.origin_seconds+audio.currentTime,points=preview.beat_positions;let left=points[0],right=points.at(-1);
-    for(let i=0;i<points.length-1;i++)if(points[i].seconds<=seconds&&seconds<points[i+1].seconds){left=points[i];right=points[i+1];break;}
-    if(left&&right){const mark=document.createElementNS('http://www.w3.org/2000/svg','rect');mark.setAttribute('class','playhead');
-      mark.setAttribute('x',String(left.x+(right.x-left.x)*Math.max(0,Math.min(1,(seconds-left.seconds)/(right.seconds-left.seconds||1)))-5));
-      mark.setAttribute('y','145');mark.setAttribute('width','10');mark.setAttribute('height','350');$('preview').querySelector('svg')?.append(mark);state.marks.push(mark);}
-    $('audio-time').textContent=`原曲 ${seconds.toFixed(1)}秒`;state.frame=requestAnimationFrame(animate);
-  }
-  $('audio').addEventListener('play',()=>{for(const audio of $('full-score').contentDocument?.querySelectorAll('audio')||[])audio.pause();animate();});
-  $('audio').addEventListener('pause',()=>cancelAnimationFrame(state.frame));
-  $('save').addEventListener('click',async()=>{
-    if(!state.preview||state.saving)return;
-    const previewId=state.preview.preview_id,projectId=state.projectId,submittedPlan=JSON.stringify(plan()),name=$('configuration-name').value.trim();
+  window.saveRightHandScore=async function(format, update){
+    if(!state.preview || state.saving)throw new Error('请等当前选法校验完成');
+    const preview=state.preview, submittedPlan=JSON.stringify(plan()), project_id=state.projectId;
+    const name=$('configuration-name').value.trim() || state.configuration?.name || '当前选法';
     const configuration={name,id:state.configuration?.name===name?state.configuration.id:null};
-    state.saving=true;notifyPrint();$('save').disabled=true;message('正在校验并生成完整曲谱与整曲音频…');
-    // 多区间右手配置与网页完整成品：新增保存期间固定配置身份，区间仍可调整，完成后不会覆盖另一个配置名。
-    for(const id of ['project','configuration','configuration-name','load-configuration','new-configuration'])$(id).disabled=true;
+    const source={project_id,configuration};
+    state.saving=true;notifyPrint();
+    const controls=[...document.querySelectorAll('.song-panel,.configuration-panel,.ranges-panel,.workspace aside,.rhythm-card,.preview-controls')];
+    controls.forEach(el=>el.inert=true);
     try{
-      const job=await api('/api/save',{preview_id:previewId,configuration});let result;
-      do{await new Promise(resolve=>setTimeout(resolve,700));result=await api('/api/save?id='+encodeURIComponent(job.job_id));}while(result.status==='running');
-      if(result.status!=='complete')throw new Error(result.error||'保存未完成');
-      if(projectId!==state.projectId)return;
-      state.configuration={...result.configuration,compatible:true};state.configurations=state.configurations.filter(item=>item.id!==result.configuration.id).map(item=>
-        item.result?.version===result.version && item.result.revision!==result.revision?{...item,result:null}:item);
-      state.configurations.unshift(state.configuration);
-      populateConfigurations(result.configuration.id);$('configuration-name').value=result.configuration.name;state.savedPlan=submittedPlan;
-      showFull(result,result.configuration.name);$('configuration-note').textContent='配置已保存。保留名称会更新本套配置；修改名称会另存另一套。这首歌的选法成品已更新。';
-      message(state.preview?.preview_id===previewId?'已保存；完整曲谱与整曲试听已在下方生成':'已保存提交时的版本；当前调整尚未保存');
-    // 多区间右手配置与网页完整成品：保留旧收尾，完成或失败都恢复命名配置操作。
-    // }catch(error){if(projectId===state.projectId)message(error.message,true);}finally{state.saving=false;notifyPrint();$('save').disabled=!state.preview?.music_changed;}
-    }catch(error){if(projectId===state.projectId)message(error.message,true);}finally{
-      state.saving=false;notifyPrint();$('save').disabled=!state.preview?.music_changed;
-      for(const id of ['project','configuration','configuration-name','new-configuration'])$(id).disabled=false;
-      $('load-configuration').disabled=!$('configuration').value;
+      if(preview.music_changed){
+        let saved=state.full;
+        if(saved?.revision!==preview.revision || state.savedPlan!==submittedPlan || name!==state.configuration?.name){
+          update('正在保存当前右手选法…');
+          const task=await api('/api/save',{preview_id:preview.preview_id,configuration});
+          do{
+            await new Promise(resolve=>setTimeout(resolve,500));
+            saved=await api('/api/save?id='+encodeURIComponent(task.job_id));
+          }while(saved.status==='running');
+          if(saved.status!=='complete')throw new Error(saved.error||'右手选法保存失败');
+          state.configuration={...saved.configuration,compatible:true};
+          state.configurations=[state.configuration,...state.configurations.filter(item=>item.id!==state.configuration.id)];
+          populateConfigurations(state.configuration.id);$('configuration-name').value=name;
+          state.savedPlan=submittedPlan;state.full=saved;
+        }
+        Object.assign(source,{version:saved.version,revision:saved.revision});
+      }
+      update('正在排版整首吉他谱…');
+      let {job}=await api('/api/print/jobs',{...source,explicit_delivery:true});
+      while(['queued','running'].includes(job.status)){
+        await new Promise(resolve=>setTimeout(resolve,600));
+        ({job}=await api('/api/print/jobs/'+job.job_id));
+      }
+      if(job.status!=='complete')throw new Error(job.error||'排版失败');
+      const delivery=await api('/api/deliver',{...source,job_id:job.job_id,format});
+      if(delivery.configuration){
+        state.configuration={...delivery.configuration,compatible:true};state.full=null;state.savedPlan=submittedPlan;
+        state.configurations=[state.configuration,...state.configurations.filter(item=>item.id!==state.configuration.id)];
+        populateConfigurations(state.configuration.id);$('configuration-name').value=name;
+      }
+      return {...delivery,job};
+    }finally{
+      controls.forEach(el=>el.inert=false);state.saving=false;notifyPrint();
     }
-  });
+  };
   (async()=>{try{
     const [catalogue,projects]=await Promise.all([api('/api/catalogue'),api('/api/projects')]);state.catalogue=catalogue.patterns;availablePatterns();
     // 扫弦延音简化与右手候选扩充：新增实际候选数量，分类数由当前库计算，旧候选选择和配置标识保持。
@@ -413,6 +429,8 @@
     // 初始默认完整谱与歌词对照：新增保存列表中的原谱地址，仅用于只读显示。
     state.projects=projects.projects;
     for(const project of projects.projects)$('project').add(new Option(project.title,project.id));
+    const selected=new URL(location.href).searchParams.get('project');
+    if(projects.projects.some(project=>project.id===selected))$('project').value=selected;
     if(!projects.projects.length)throw new Error('还没有可编辑的曲谱。请先在桌面窗口生成歌曲，再点“打开手型编辑”；已有工程也可用 --project 指定。');await loadProject();
   }catch(error){message(error.message,true);}})();
 })();

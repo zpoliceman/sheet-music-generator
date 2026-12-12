@@ -320,9 +320,11 @@ def similar_candidates(project, bars, signatures=None):
 
 
 def first_guitar_sources(plan):
+    from guitar_repeat_variants import variant_pairs
     return {
         g["second_first"] + i: g["canonical_first"] + i
         for g in plan["repeat_groups"]
         if g["phrase_reuse_assessment"].get("guitar_source") == "first_performance"
         for i in range(g["length_bars"])
+        if (g["canonical_first"]+i,g["second_first"]+i) not in variant_pairs(g)
     }

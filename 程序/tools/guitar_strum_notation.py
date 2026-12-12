@@ -1,6 +1,7 @@
 """扫弦箭头与实际弦组记谱修正：TAB直箭头及独立可见几何回读。"""
 # 扫弦箭头与实际弦组记谱修正：新增只负责记谱的模块，实际音符及上下扫发声顺序仍由演奏层处理。
 import math
+from guitar_performance_actions import effective_actions, swept_note_ids_effective
 import xml.etree.ElementTree as ET
 
 NS = '{http://www.w3.org/2000/svg}'
@@ -8,8 +9,7 @@ NS = '{http://www.w3.org/2000/svg}'
 
 def swept_note_ids(arrangement):
     # 扫弦箭头与实际弦组记谱修正：新增仅替换显式扫弦攻击，合拨和跨小节续音不受影响。
-    return {identity for event in arrangement.get('selected_pattern_actions', [])
-            if event['kind'] == 'strum' for identity in event['note_ids']}
+    return swept_note_ids_effective(arrangement)
 
 
 def draw_strum_arrow(group, event, at):
@@ -26,11 +26,11 @@ def draw_strum_arrow(group, event, at):
     ET.SubElement(group, NS+'title').text = ('下扫' if event['direction']=='down' else '上扫') + '：' + '、'.join(map(str,strings)) + '弦'
 
 
-def read_visible_strums(root, arrangement):
+def read_visible_strums(root, arrangement, *, guide=None):
     # 扫弦箭头与实际弦组记谱修正：新增独立读回真正线段、箭头尖、弦线和可见指型；不以方向属性自证字形。
     from guitar_chord_diagrams import read_diagram, left_hand_fret
     parents = {child:parent for parent in root.iter() for child in parent}
-    events = {e['id']:e for e in arrangement.get('selected_pattern_actions',[]) if e['kind']=='strum'}
+    events = {e['id']:e for e in effective_actions(arrangement) if e['kind']=='strum'}
     notes = {n['id']:n for n in arrangement['notes']}
     charts, decoded, errors = [], [], []
     for node in root.iter(NS+'g'):
@@ -65,6 +65,9 @@ def read_visible_strums(root, arrangement):
             continue
         try:
             event = events[group.get('data-action-id')]
+            if (int(group.get('data-action-tick')) != event['start_tick']
+                    or int(group.get('data-action-duration')) != event['action_span_ticks']):
+                raise ValueError('扫弦拍位或动作时长错误')
             if not visible(group):
                 raise ValueError('扫弦箭头不可见')
             parent = parents[group]
@@ -73,7 +76,7 @@ def read_visible_strums(root, arrangement):
             if len(ys)!=6:
                 raise ValueError('缺少同层六条实际弦线')
             strings = event['strings']
-            if (len(strings)<2 or sorted(strings)!=list(range(min(strings),max(strings)+1))
+            if (len(strings)<2 or strings!=sorted(set(strings),reverse=event['direction']=='down')
                     or group.get('data-strings')!=','.join(map(str,strings))
                     or group.get('data-direction')!=event['direction']):
                 raise ValueError('扫弦实际弦组／方向错误')
@@ -100,7 +103,7 @@ def read_visible_strums(root, arrangement):
                     or not 3<=(left[1]-tip)*sign<=10 or not 3<=(right[1]-tip)*sign<=10):
                 raise ValueError('可见箭头尖指向错误')
             crossed=[i+1 for i,y in enumerate(ys) if min(tail,tip)-.02<=y<=max(tail,tip)+.02]
-            if crossed!=sorted(strings) or any(not any(abs(number(line,'y1')-ys[s-1])<.02
+            if crossed!=list(range(min(strings),max(strings)+1)) or any(not any(abs(number(line,'y1')-ys[s-1])<.02
                     and min(number(line,'x1'),number(line,'x2'))<=at<=max(number(line,'x1'),number(line,'x2'))
                     for line in lines) for s in crossed):
                 raise ValueError('箭头未跨过真实目标弦线')
@@ -110,8 +113,20 @@ def read_visible_strums(root, arrangement):
                 raise ValueError('箭头与真实节拍列错位')
             chart=next((chart for node,chart in charts if visible(node)
                 and chart['start_tick']<=event['start_tick']<chart['end_tick']),None)
+            if chart is None and guide is not None:
+                # Final stationary printing moves chord diagrams out of the TAB lane.
+                from guitar_tab_marks import guide_span_at
+                span = guide_span_at(guide['spans'], event['start_tick'])
+                if span:
+                    shape = guide['grips'][span['shape']]
+                    chart = dict(frets={s: shape['frets'].get(str(s), shape['frets'].get(s, -1))
+                                            for s in range(1, 7)}, barre=shape.get('barre'))
             if chart is None:
                 raise ValueError('扫弦缺少实际可见指型')
+            if [s for s in crossed if chart['frets'][s]>=0]!=sorted(strings):
+                raise ValueError('扫弦箭头经过的发声弦与可见指型图不一致')
+            if [notes[i]['string'] for i in event['note_ids']]!=strings:
+                raise ValueError('扫弦的实际音符与发声弦不一致')
             for identity in event['note_ids']:
                 note=notes[identity]
                 if note['string'] not in crossed or left_hand_fret(chart,note['string'])!=note['fret']:

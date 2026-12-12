@@ -19,6 +19,9 @@ def guitar_shared_view(project):
 
 
 def measure_timeline(project):
+    restored = project.get('harmony_v2', {}).get('recovered_measure_timeline')
+    if restored:
+        return deepcopy(restored)
     # 局部两拍过渡听辨修订：新增实际读谱／复用共用的来源复核边界，原演奏时钟不动；入口和验收独立核验来源。
     if project.get('bar_boundary_revision'):
         return deepcopy(project['bar_boundary_revision']['measure_timeline'])
@@ -33,6 +36,63 @@ def measure_timeline(project):
              'pickup': bool(i == 0 and vocal['timing'].get('initial_pickup_measure')),
              'start_seconds': clock.seconds(i * bar), 'end_seconds': clock.seconds((i + 1) * bar)}
             for i in range(vocal['statistics']['measure_count'])]
+
+
+def recovery_grid(project, repeat_plan):
+    """Use a saved clock only for missing or discontinuous source bars."""
+    voice = project['accepted_vocal_project']
+    timing = voice['timing']
+    native = (project.get('bar_boundary_revision') or {}).get('measure_timeline') or timing.get('measure_timeline')
+    repeat_plan = repeat_plan or {}
+    verified_v3_prefix = repeat_plan.get('verified_v3_prefix_attacks') is True
+    if native and (repeat_plan.get('recover_instrumental_prefix') or verified_v3_prefix):
+        # A listening projection can begin at the first reviewed measure. Keep
+        # that revision intact, but prepend the original, contiguous guitar
+        # measures if they contain a recorded instrumental pickup.
+        first = native[0]['start_tick']
+        if first > 0:
+            saved = repeat_plan.get('actual_measure_timeline') or repeat_plan.get('instrumental_source_timeline', [])
+            prefix = [b for b in saved if b['end_tick'] <= first]
+            shared = project['shared_analysis']
+            early = [s for s in shared.get('sections', ()) if s['kind'] in ('intro','interlude','outro','instrumental')
+                     and s['start_tick'] < first]
+            recorded = ((verified_v3_prefix and bool(early)) or
+                        any(s['start_tick'] <= n.get('start_tick', -1) < min(first, s['end_tick'])
+                            for n in shared.get('instrumental_melody', ()) for s in early))
+            if (recorded and prefix and prefix[0]['start_tick'] == 0 and prefix[-1]['end_tick'] == first
+                    and all(a['end_tick'] == b['start_tick'] for a,b in zip(prefix, prefix[1:]))
+                    and abs(prefix[-1]['end_seconds'] - native[0]['start_seconds']) < .01):
+                return [dict(b, number=i, vocal_measure=None if i <= len(prefix) else b['number'])
+                        for i,b in enumerate([*prefix, *native], 1)]
+    if native and (timing.get('listening_projection') or (
+            len(native) >= voice.get('statistics', {}).get('measure_count', 0)
+            and all(a['end_tick'] == b['start_tick'] for a, b in zip(native, native[1:])))):
+        return None
+    return repeat_plan.get('actual_measure_timeline')
+
+
+def bind_recovered_timeline(project, harmony, repeat_plan):
+    """Keep restored bars available to every downstream print and editor reader."""
+    recovered = recovery_grid(project, repeat_plan)
+    if not recovered:
+        return
+    def grid(rows):
+        return [(row['start_tick'], row['end_tick'], row['meter'] if isinstance(row['meter'], str)
+                 else '/'.join(map(str, row['meter'])), bool(row.get('pickup'))) for row in rows]
+    if grid(recovered) != grid(harmony['measures']):
+        return
+    restored = deepcopy(recovered)
+    voice = project['accepted_vocal_project']
+    clock = SongClock(voice) if voice['timing'].get('knots') else None
+    for i, bar in enumerate(restored, 1):
+        bar.setdefault('number', i)
+        bar.setdefault('pickup', False)
+        if isinstance(bar['meter'], str):
+            bar['meter'] = [int(n) for n in bar['meter'].split('/')]
+        for side in ('start', 'end'):
+            if clock and bar.get(side+'_seconds') is None:
+                bar[side+'_seconds'] = clock.seconds(bar[side+'_tick'])
+    harmony['recovered_measure_timeline'] = restored
 
 
 def bar_signature(project, measure, shared=None):
@@ -78,8 +138,8 @@ def bar_signature(project, measure, shared=None):
     key_points = {start} | {s['start_tick'] for s in vocal['notation'].get('key_segments', []) if start < s['start_tick'] < end}
     capo_points = {start} | {s['start_tick'] for s in arrangement['configuration'].get('capo_segments', []) if start < s['start_tick'] < end}
     # 4/4可选右手与实时谱面试听：新增真实手势签名；只在显式动作存在时扩展，旧默认签名保持。
-    from guitar_pattern_performance import action_signature
-    actions = action_signature(arrangement,start,end)
+    from guitar_performance_actions import repeat_signature
+    actions = repeat_signature(project,measure)
     if actions:
         return fingerprint([end-start,measure['meter'],measure['pickup'],notes,chords,diagrams,regions,
                             [(t-start,clock.key(t)) for t in sorted(key_points)],
@@ -165,6 +225,9 @@ def build_repeat_plan(project):
     from sung_phrase_returns import whole_phrase_candidates
     proposed.extend(whole_phrase_candidates(project,timeline))
     proposed.extend(additional)
+    if project.get('harmony_v2'):
+        from frozen_phrase_reading import reconcile_harmony_candidates
+        proposed = reconcile_harmony_candidates(project, timeline, proposed, signatures)
     candidate_fn=lambda *_:proposed
     # 完整乐句与实际时长复用：修改显式传入真实小节秒轴，保留索引视图仅用于定位。
     # plan = build_plan(shared, vocal, project['arrangements']['guitar'],
@@ -230,6 +293,7 @@ def validate_repeat_plan(plan, project):
     #             errors.append('共用段实际弦品／起音／持续／指型／拍号不相同。')
     #             break
     from guitar_repeat_variants import printed_music_sources
+    from guitar_performance_actions import repeat_signature
     from similar_accompaniment import first_guitar_sources,guitar_features,related
     first_sources=first_guitar_sources(plan)
     features=guitar_features(project,timeline) if first_sources else []
@@ -243,6 +307,9 @@ def validate_repeat_plan(plan, project):
         for item in printed_music_sources(plan):
             source=timeline[item['printed_source_measure']-1];actual=timeline[item['performed_measure']-1]
             visit=item['performed_measure'];printed=item['printed_source_measure']
+            if visit != printed and repeat_signature(project,source)!=repeat_signature(project,actual):
+                errors.append('反复共用小节的右手动作或技巧不同。')
+                break
             if first_sources.get(visit)==printed and ((visit,printed) in verified_pairs or related(features[printed-1],features[visit-1])):
                 continue
             if bar_signature(project,source,effective)!=bar_signature(project,actual,effective):

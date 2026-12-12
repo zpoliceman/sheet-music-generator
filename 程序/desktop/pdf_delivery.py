@@ -1,88 +1,119 @@
-"""保存每次成功导出的两份 PDF，生成供查看端下载的静态目录。"""
+"""在同一把锁下提交服务器的七件成品、下载清单与查阅页。"""
 from contextlib import contextmanager
-from datetime import datetime
-import fcntl
-import hashlib
-from html import escape
+import json
 import os
 from pathlib import Path
-import re
 import shutil
 from tempfile import TemporaryDirectory
-from urllib.parse import quote
+
+from returned_catalogue import (PDF_ROLES, ROLE_SUFFIXES, SNAPSHOT, delivery_filename,
+                                delivery_label, file_digest, render_snapshot)
 
 
 @contextmanager
 def delivery_lock(root):
     root.mkdir(parents=True, exist_ok=True)
-    with (root / '.lock').open('a') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+    with (root / '.lock').open('a+b') as handle:
+        if os.name == 'nt':
+            import msvcrt
+            if handle.tell() == 0:
+                handle.write(b'0')
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
         yield
 
 
-def publish(workspace, song, target, pdfs, *, page_counts=None):
-    root = Path(workspace) / '主机回传'
+def replace_files(stage, replacements):
+    """同一文件系统内替换文件，调用方持锁。发生异常时按提交的反序恢复。"""
+    applied = []
+    try:
+        for index, (source, target) in enumerate(replacements):
+            backup = None
+            if source is None:
+                backup = stage / f'{index}.removed'
+                os.replace(target, backup)
+            else:
+                if target.is_file():
+                    backup = stage / f'{index}.backup'
+                    try:
+                        os.link(target, backup)
+                    except OSError:
+                        shutil.copy2(target, backup)
+                os.replace(source, target)
+            applied.append((target, backup))
+    except BaseException:
+        for target, backup in reversed(applied):
+            if backup is None:
+                target.unlink()
+            else:
+                os.replace(backup, target)
+        raise
+
+
+def publish(workspace, song, target, files, *, page_counts=None):
+    """files 按清单角色提供已校验的七个导出文件。"""
+    workspace = Path(workspace).resolve()
+    target = Path(target).resolve(strict=True)
+    if files.keys() != ROLE_SUFFIXES.keys():
+        raise ValueError('正式回传需要七种成品角色各一件')
+    paths = {role: Path(path).resolve(strict=True) for role, path in files.items()}
+    pages = {Path(path).resolve(): count for path, count in (page_counts or {}).items()}
+    if len(set(paths.values())) != len(ROLE_SUFFIXES):
+        raise ValueError('不同角色指向同一个成品文件')
+    for role, path in paths.items():
+        if not path.is_file() or not path.is_relative_to(target) or path.suffix.lower() != Path(ROLE_SUFFIXES[role]).suffix:
+            raise ValueError(f'回传成品路径或类型无效：{path}')
+        if role in PDF_ROLES:
+            with path.open('rb') as handle:
+                if handle.read(5) != b'%PDF-':
+                    raise ValueError(f'无法识别成品 PDF：{path}')
+
+    root = workspace / '主机回传'
     library = root / '乐谱'
-    files = sorted(Path(item) for item in pdfs)
-    if len(files) != 2 or any(file.suffix.lower() != '.pdf' or not file.is_file() for file in files):
-        raise ValueError('回传需要一份吉他 PDF 和一份人声 PDF')
-    roles = ['吉他伴奏谱' if '吉他' in f.name else '人声简谱' for f in files]
-    if len(set(roles)) != 2:
-        raise ValueError('两份成品的谱种相同')
-    label = re.sub(r'[^\w .（）()-]', '_', song).strip(' .')[:80] or '乐谱'
+    label = delivery_label(song)
     with delivery_lock(root):
         library.mkdir(exist_ok=True)
         dest = library / label
-        # Stage every changed role before replacing either PDF. Unchanged files retain their inode.
-        with TemporaryDirectory(dir=root) as tmp:
-            stage = Path(tmp)
-            changes = []
-            for role, source in zip(roles, files):
-                target_pdf = dest / (role + '.pdf')
-                digest = hashlib.sha256(source.read_bytes()).digest()
-                if target_pdf.is_file() and hashlib.sha256(target_pdf.read_bytes()).digest() == digest:
-                    continue
-                new = stage / target_pdf.name
-                # Legacy pairs already in the return archive can be reused without a second copy.
-                if source.resolve().is_relative_to(library.resolve()):
-                    try:
-                        os.link(source,new)
-                    except OSError:
-                        shutil.copyfile(source,new)
+        with TemporaryDirectory(prefix='.提交-', dir=root) as temporary:
+            stage = Path(temporary)
+            replacements = []
+            roles = {}
+            reported = {}
+            for role, source in paths.items():
+                filename = delivery_filename(label, role)
+                destination = dest / filename
+                checksum = file_digest(source)
+                if destination.is_file() and file_digest(destination) == checksum:
+                    staged_path = destination
                 else:
-                    shutil.copyfile(source,new)
-                if hashlib.sha256(new.read_bytes()).digest() != digest:
-                    raise IOError('回传暂存文件校验失败')
-                changes.append((new,target_pdf))
-            dest.mkdir(exist_ok=True)
-            applied = []
-            try:
-                for new,target_pdf in changes:
-                    backup = stage / (target_pdf.name + '.old')
-                    if target_pdf.is_file():
-                        os.link(target_pdf,backup)
-                    new.replace(target_pdf)
-                    applied.append((target_pdf,backup))
-                from returned_catalogue import write_snapshot
-                reported = {dest/(role+'.pdf'):page_counts[file] for role,file in zip(roles,files)} if page_counts else {}
-                write_snapshot(Path(workspace),label,reported)
-            except BaseException:
-                for file,backup in reversed(applied):
-                    if backup.exists(): backup.replace(file)
-                    else: file.unlink()
-                if not any(dest.iterdir()):dest.rmdir()
-                raise
-        rows = []
-        for entry in sorted(library.iterdir(), reverse=True):
-            from returned_catalogue import VERSION
-            title = entry.name.rsplit(' ', 1)[0] if VERSION.fullmatch(entry.name) else entry.name
-            links = '　'.join('<a href="' + quote('乐谱/'+entry.name+'/'+role+'.pdf') + '">' + role + '</a>' for role in ['吉他伴奏谱','人声简谱'])
-            rows.append('<tr><td>'+escape(title)+'</td><td>'+links+'</td></tr>')
-        document = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-                    '<title>服务器回传的乐谱</title><style>body{font:16px/1.65 system-ui,sans-serif;color:#172b2b;max-width:900px;margin:3em auto;padding:0 1em}'
-                    'td{padding:.75em .35em;border-bottom:1px solid #ddd}a{color:#145b53}table{width:100%}</style>'
-                    '<h1>服务器回传的乐谱</h1><p>最近导出的版本排在最上面。</p><table>'+''.join(rows)+'</table></html>')
-        temporary = root / '查阅.tmp'
-        temporary.write_text(document,encoding='utf-8')
-        os.replace(temporary,root / '查阅.html')
+                    staged_path = stage / filename
+                    shutil.copyfile(source, staged_path)
+                    if file_digest(staged_path) != checksum:
+                        raise IOError('回传暂存文件校验失败：' + filename)
+                    replacements.append((staged_path, destination))
+                roles[role] = staged_path
+                if source in pages:
+                    reported[staged_path] = pages[source]
 
+            snapshot = render_snapshot(workspace, label, reported, staged=roles)
+            history = stage / '查阅.html'
+            manifest = stage / SNAPSHOT
+            history.write_bytes(snapshot['history_html'].encode('utf-8'))
+            manifest.write_text(json.dumps(snapshot, ensure_ascii=False), 'utf-8')
+            obsolete = [dest / name for name in ('吉他伴奏谱.pdf', '吉他弹唱谱.pdf',
+                        f'{label}_吉他伴奏谱.pdf', '人声简谱.pdf') if (dest / name).is_file()]
+            replacements.extend((None, old) for old in obsolete)
+            # SFTP clients reopen the manifest when a download disagrees. Expose it last.
+            replacements.extend(((history, root / history.name), (manifest, root / manifest.name)))
+            dest.mkdir(exist_ok=True)
+            try:
+                replace_files(stage, replacements)
+            except BaseException:
+                if not any(dest.iterdir()):
+                    dest.rmdir()
+                raise
+    return snapshot

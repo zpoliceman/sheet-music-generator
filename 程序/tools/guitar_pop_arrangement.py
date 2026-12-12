@@ -103,6 +103,8 @@ def project_notes(notes, assignments, capo_for, locks, positions=()):
 
 
 def arrange(project, *, performance_only=False):
+    if project.get('harmony_v2'):
+        return False
     current_digest=source_digest(project)
     if not performance_only and project.get('guitar_pop_arrangement',{}).get('version')==4 and project['guitar_pop_arrangement'].get('score_digest')==current_digest:
         return False

@@ -16,8 +16,11 @@ import score_export as score
 import accompaniment_export as export
 from accompaniment_analysis import SongClock
 from tempo_display import reference_tempo_caption, refresh_tempo_caption_in_html, reviewed_tempo_text
-from guitar_chord_diagrams import draw_diagram, left_hand_fret
-from accompaniment_vocal_playback import align_samples, write_ogg, write_singing_preview
+from guitar_chord_diagrams import draw_diagram
+from guitar_tab_marks import grip_tab_mark, guide_span_at
+from guitar_pattern_performance import draw_action_marks, rhythm_events
+from guitar_rhythm_beams import beam_segments, beat_origin, beat_ticks, rhythm_symbol, verified_attack_durations
+from accompaniment_vocal_playback import WAV_CEILING, align_samples, write_ogg, write_singing_preview
 from staff_export import RENDER_OPTIONS, write_mxl
 from source_timing_acceptance import require_isolated_output
 # 吉他编配规则闭环修复：新增统一真实小节、吉他专用和声与长段规划适配入口。
@@ -43,6 +46,7 @@ def local_view(project, measure, instrument=None):
     from reviewed_bar_boundaries import notation_voice
     voice = notation_voice(project)
     start, end = measure['start_tick'], measure['end_tick']
+    vocal_measure = measure.get('vocal_measure', measure['number'])
     numerator, denominator = measure['meter']
     drawing_meter = [numerator, denominator] if (end-start)*denominator == numerator*4*score.PPQ else [max(1, (end-start+score.PPQ-1)//score.PPQ), 4]
     local = {**voice, 'statistics': {**voice['statistics'], 'bar_ticks': end - start, 'total_ticks': end - start, 'measure_count': 1},
@@ -51,8 +55,14 @@ def local_view(project, measure, instrument=None):
              'timing': {**voice['timing'], 'score_start_quarter': voice['timing']['score_start_quarter'] + start / 480, 'meter': drawing_meter, 'measure_timeline': [],
                         'initial_pickup_measure': False, 'measure_number_offset': 0},
              'notation': deepcopy(voice['notation']),
-             'events': shift_rows([e for e in voice['events'] if e['measure'] == measure['number']], start),
+             'events': shift_rows([e for e in voice['events'] if e['measure'] == vocal_measure], start),
              'tempo_events': [{**t, 'tick': t['tick'] - start} for t in voice['tempo_events'] if start <= t['tick'] < end]}
+    if vocal_measure is None:
+        # Instrument-only measures preceding the reviewed vocal grid still need
+        # a rest in the singer's printed staff. The accepted voice stays intact.
+        local['events'] = [dict(piece, piece_id=None, pitch_midi=None, grace=False, ties=[],
+                                lyric_index=None, id=f"instrumental_rest_{start}_{piece['start_tick']}")
+                           for piece in score.split_interval(0, end-start, end-start)]
     for event in local['events']:
         event.update(measure=1, offset_ticks=event['start_tick'])
     if not local['tempo_events'] or local['tempo_events'][0]['tick'] != 0:
@@ -63,7 +73,7 @@ def local_view(project, measure, instrument=None):
     local['notation']['key'] = SongClock(voice).key(start)
     # 新曲慢拍生成与转调标签同步：新增显式新时间派生同步数字1的参考音；旧工程显示按历史版本保留。
     if voice.get('time_only_key_projection', {}).get('version') == 1:
-        _, reference = score.notation_at(voice, measure=measure['number'])
+        _, reference = score.notation_at(voice, measure=vocal_measure or 1)
         local['notation']['jianpu_reference_midi'] = reference
     local['notation']['key_segments'] = []
     if instrument is None:
@@ -231,11 +241,56 @@ def svg_node(parent, kind, text=None, **attrs):
     return node
 
 
+def draw_tab_rhythm(tab_root, track, measure, attacks, x, explicit):
+    start, end = measure['start_tick'], measure['end_tick']
+    connected = {t['from_note_id'] for t in track.get('instrumental_techniques', ())}
+    beat_length = beat_ticks(measure['meter'])
+    origin = beat_origin(start, end, beat_length, measure.get('pickup'))
+    rhythms = []
+    for tick, length in rhythm_events(track, start, end, attacks, measure['meter'], measure.get('pickup'), explicit):
+        if length < 15 or (length < 120 and not measure.get('listening_rebarred')):
+            raise ValueError('吉他真实音值短于十六分，拒绝用少画连梁掩盖：' + str((measure['number'], tick, length)))
+        flags, dots = rhythm_symbol(length)
+        at = x(tick)
+        # 吉他编配规则闭环修复：修改节奏符干跟随TAB并记录真实音值，旧root式保留。
+        # svg_node(root, 'line', x1=at, y1=435, x2=at, y2=466, stroke='#273c48', stroke_width=1.2)
+        svg_node(tab_root, 'line', x1=at, y1=435, x2=at, y2=466, stroke='#273c48', stroke_width=1.2,
+                 data_rhythm_duration=length, data_rhythm_tick=tick, data_flags=flags)
+        for dot in range(dots):
+            svg_node(tab_root, 'circle', cx=at + 5 + dot*4, cy=452, r=1.8,
+                     fill='#273c48', **{'class': 'tab-rhythm-dot'})
+        if tick in explicit:
+            for note in attacks.get(tick, ()):
+                if (note['id'] in connected or note.get('selection_action_id') or note.get('default_action_id')
+                        or note['end_tick'] <= tick + length):
+                    continue
+                right = x(min(note['end_tick'], end)) - 4
+                if right > at + 8:
+                    y = 342 + (note['string'] - 1)*18
+                    svg_node(tab_root, 'line', x1=at+8, y1=y, x2=right, y2=y, stroke='#698995',
+                             stroke_width=.9, data_held_note_id=note['id'], data_to_tick=min(note['end_tick'], end))
+        # An explicit stop, hold or air gesture has no attack to beam to its neighbour.
+        group = (tick - origin) // beat_length if tick in attacks else ('silent', tick)
+        rhythms.append((tick, length, flags, group))
+    for level, tick, other in beam_segments(rhythms):
+        y = 465 - level*5
+        svg_node(tab_root, 'line', x1=x(tick), y1=y, x2=x(other) if other is not None else x(tick)+9,
+                 y2=y, stroke='#273c48', stroke_width=2, data_beam_level=level,
+                 data_beam_from=tick, data_beam_to=other if other is not None else '',
+                 **{'class': 'tab-rhythm-beam' if other is not None else 'tab-rhythm-hook'})
+
+
 # 吉他编配规则闭环修复：修改单遍接口，原接口保留；同段各遍沿同一真实时间列叠人声。
 # def render_row(project, measures, guitar=False):
-def render_row(project, measures, guitar=False, vocal_measures=None):
+def render_row(project, measures, guitar=False, vocal_measures=None, guide_charts=None):
     # 最小拍轴与词音伴奏修复：新增同一拍位坐标的人声与TAB，沿用已有简谱字形和节奏规则。
     pieces, total_width = [], 15
+    explicit = verified_attack_durations(project['arrangements']['guitar']) if guitar else {}
+    if guitar:
+        from guitar_performance_actions import effective_techniques, technique_endpoint_note_ids
+        from guitar_technique_notation import technique_group
+        techniques = effective_techniques(project['arrangements']['guitar'])
+        endpoints = technique_endpoint_note_ids(project['arrangements']['guitar'])
     # 吉他编配规则闭环修复：新增各遍共用留白，伴奏仅绘一次，允许人声／歌词细节不同。
     from guitar_repeat_score import union_cells
     from guitar_time_alignment import annotate_vocal_glyphs
@@ -271,6 +326,8 @@ def render_row(project, measures, guitar=False, vocal_measures=None):
     # svg_node(root, 'rect', x=0, y=0, width=total_width + 15, height=500 if guitar else 250, fill='white')
     # for measure, voice, arrangement, scene, box, left, width in pieces:
     svg_node(root, 'rect', x=0, y=0, width=total_width + 15, height=height, fill='white')
+    reference_visible = {}
+    previous_reference_x = -1000
     for column, measure, voice, arrangement, scenes, box, left, width in pieces:
         start, end = measure['start_tick'], measure['end_tick']
         local_width = box['width']
@@ -284,7 +341,7 @@ def render_row(project, measures, guitar=False, vocal_measures=None):
         # 新曲慢拍生成与转调标签同步：新增完整小节处的转调提示，与已有真实调号及音符相同，不移任何音。
         original_voice = project['accepted_vocal_project']
         if (original_voice.get('time_only_key_projection', {}).get('version') == 1
-                and any(s['start_measure'] == measure['number'] and measure['number'] > 1
+                and any(s['start_measure'] == measure.get('vocal_measure', measure['number']) and measure['number'] > 1
                         for s in original_voice['notation'].get('key_segments', []))):
             svg_node(root, 'text', '转1=' + voice['notation']['key']['jianpu_one'], x=left + 55, y=19,
                      font_size=17, font_family='Microsoft YaHei, sans-serif', fill='#205a98')
@@ -321,6 +378,7 @@ def render_row(project, measures, guitar=False, vocal_measures=None):
                 cy = (145 if guitar else 34) + layer_index * 190 + 24
                 svg_node(root, 'text', cue['text']+'（'+cue['label']+'）', x=at, y=cy, font_size=15,
                          text_anchor='middle', fill='#47616e', data_unpitched_lyric=cue['character_index'],
+                         data_unpitched_last=cue['last_index'],
                          data_cue_tick=cue['start_tick'], data_pitch_unspecified='true')
                 svg_node(root, 'line', x1=at, y1=cy + 5, x2=at, y2=cy + 19,
                          stroke='#82929d', stroke_width=.8, stroke_dasharray='2 2')
@@ -341,7 +399,7 @@ def render_row(project, measures, guitar=False, vocal_measures=None):
         # 吉他编配规则闭环修复：新增唯一TAB容器下移，为多遍人声留足空间，图式仍在顶部。
         tab_root = svg_node(root, 'g', transform=f'translate(0,{extra})', data_shared_tab='true')
         diagrams = []
-        for chart in arrangement.get('fingering_diagrams', []):
+        for chart in arrangement.get('fingering_diagrams', []) if guide_charts is None else ():
             if chart['start_tick'] >= end - start or chart['end_tick'] <= 0:
                 continue
             draw = max(0, chart['start_tick'])
@@ -363,6 +421,33 @@ def render_row(project, measures, guitar=False, vocal_measures=None):
                 visible_diagrams.append(chart)
             else:
                 svg_node(root, 'text', chart['shape_name'], x=cx, y=140, font_size=13, text_anchor='middle', fill='#254c48')
+        if guide_charts is not None:
+            spans = guide_charts['spans']
+            for i, span in enumerate(spans):
+                tick = span['start']
+                if not (tick < end and start < span['end']) or tick in reference_visible:
+                    continue
+                prior = spans[i-1] if i else None
+                if (prior and prior['end']==tick and prior['shape'] == span['shape'] and not span['changed']
+                        and prior['start'] in reference_visible):
+                    reference_visible[tick] = reference_visible[prior['start']]
+                    reference_visible[tick].set('data-end-tick', str(span['end']))
+                    continue
+                cx = x(max(start, tick))
+                chart = ET.fromstring(guide_charts['templates'][span['shape']])
+                if cx - previous_reference_x >= 72:
+                    reference_visible[tick] = chart
+                    chart.set('id', f"time_diagram_{measure['number']}_{max(start,tick)-start}")
+                    chart.set('transform', f'translate({cx:g},0)')
+                    chart.set('data-start-tick', str(max(start, tick)))
+                    chart.set('data-end-tick', str(span['end']))
+                    chart.set('data-plan-id', span['chord'])
+                    chart.set('data-chord-id', span['chord'])
+                    root.append(chart)
+                    previous_reference_x = cx
+                else:
+                    svg_node(root, 'text', chart.find(NS+'text').text, x=cx, y=140, font_size=13,
+                             text_anchor='middle', fill='#254c48')
         for string in range(1, 7):
             y = 337 + (string - 1) * 18
             # 吉他编配规则闭环修复：修改六线谱归属并增加反复符号真实边界标记，旧式保留。
@@ -376,17 +461,22 @@ def render_row(project, measures, guitar=False, vocal_measures=None):
             # 吉他编配规则闭环修复：修改绘制容器，旧root式保留。
             # svg_node(root, 'line', x1=edge, y1=332, x2=edge, y2=432, stroke='#596e7a')
             svg_node(tab_root, 'line', x1=edge, y1=332, x2=edge, y2=432, stroke='#596e7a')
-        for beat in range(0, end - start, 480):
+        beat_length = beat_ticks(measure['meter'])
+        origin = beat_origin(start, end, beat_length, measure.get('pickup'))
+        first_beat = (origin - start) % beat_length
+        numerator, denominator = measure['meter']
+        omitted = max(0, numerator*4*score.PPQ//denominator - (end-start)) if measure.get('pickup') else 0
+        for beat in range(first_beat, end - start, beat_length):
             # 吉他编配规则闭环修复：修改拍号提示跟随TAB层，旧root式保留。
             # svg_node(root, 'text', str(beat // 480 + 1), x=x(start + beat), y=489,
-            svg_node(tab_root, 'text', str(beat // 480 + 1), x=x(start + beat), y=489,
+            svg_node(tab_root, 'text', str((beat + omitted) // beat_length + 1), x=x(start + beat), y=489,
                      font_size=11, text_anchor='middle', fill='#82929d')
         attacks = defaultdict(list)
         # 扫弦箭头与实际弦组记谱修正：新增实际扫弦攻击集合，用跨弦箭头代替该次攻击的柱式x／品数。
         from guitar_strum_notation import swept_note_ids
         swept_ids = swept_note_ids(project['arrangements']['guitar'])
         for note in project['arrangements']['guitar']['notes']:
-            if note['start_tick'] < start < note['end_tick']:
+            if note['id'] not in swept_ids and note['start_tick'] < start < note['end_tick']:
                 # 吉他编配规则闭环修复：修改跨小节续音跟随TAB，旧root式保留。
                 # svg_node(root, 'text', '(' + str(note['fret']) + ')', x=x(start) + 7, y=341 + (note['string'] - 1) * 18,
                 svg_node(tab_root, 'text', '(' + str(note['fret']) + ')', x=x(start) + 7, y=341 + (note['string'] - 1) * 18,
@@ -401,8 +491,12 @@ def render_row(project, measures, guitar=False, vocal_measures=None):
             # 保音持续按弦与整句八度衔接：修改只用当前确实画出的指型解释x，未画出的图保留和弦名、TAB记实品。
             # chart = next((c for c in diagrams if c['draw_tick'] <= note['start_tick'] < c['display_end_tick']), None)
             chart = next((c for c in visible_diagrams if c['draw_tick'] <= note['start_tick'] < c['display_end_tick']), None)
-            held = chart is not None and note['fret'] == left_hand_fret(chart, note['string'])
-            value = 'x' if held else str(note['fret'])
+            if guide_charts is not None:
+                span = guide_span_at(guide_charts['spans'], note['start_tick'])
+                if span and span['start'] in reference_visible:
+                    chart = guide_charts['grips'].get(span['shape'])
+            value = grip_tab_mark(chart, note['string'], note['fret'], 'x',
+                                  note_id=note['id'], endpoint_ids=endpoints)
             # 吉他编配规则闭环修复：修改实际弦品字形跟随TAB，旧root式保留。
             # group = svg_node(root, 'g', data_note_id=note['id'], data_string=note['string'], data_fret=note['fret'], data_start_tick=note['start_tick'])
             group = svg_node(tab_root, 'g', data_note_id=note['id'], data_string=note['string'], data_fret=note['fret'], data_start_tick=note['start_tick'])
@@ -412,34 +506,13 @@ def render_row(project, measures, guitar=False, vocal_measures=None):
             if note.get('melody_accent'):
                 svg_node(group, 'circle', cx=at, cy=323, r=3, fill='black')
             attacks[note['start_tick']].append(note)
-        rhythms = []
-        # 4/4可选右手与实时谱面试听：修改显式型按动作占时画节奏，逐弦余音单独连线；旧默认沿用原长度规则。
-        # ticks = sorted(attacks)
-        # for index, tick in enumerate(ticks):
-        #     length = min(min(n['end_tick'] for n in attacks[tick]), ticks[index + 1] if index + 1 < len(ticks) else end, end) - tick
-        from guitar_pattern_performance import rhythm_events as selected_rhythm_events, draw_action_marks
-        for tick, length in selected_rhythm_events(project['arrangements']['guitar'],start,end,attacks):
-            # 吉他编配规则闭环修复：修改旧32／64分回退为明确拒绝；真实密集拨弦必须在编配层处理。
-            # flags = 0 if length >= 480 else 1 if length >= 240 else 2 if length >= 120 else 3 if length >= 60 else 4
-            if length < 15 or (length < 120 and not measure.get('listening_rebarred')):
-                raise ValueError('吉他真实音值短于十六分，拒绝用少画连梁掩盖：' + str((measure['number'], tick, length)))
-            flags = next(i for i, minimum in enumerate((480,240,120,60,30,15)) if length>=minimum)
-            at = x(tick)
-            # 吉他编配规则闭环修复：修改节奏符干跟随TAB并记录真实音值，旧root式保留。
-            # svg_node(root, 'line', x1=at, y1=435, x2=at, y2=466, stroke='#273c48', stroke_width=1.2)
-            svg_node(tab_root, 'line', x1=at, y1=435, x2=at, y2=466, stroke='#273c48', stroke_width=1.2,
-                     data_rhythm_duration=length, data_rhythm_tick=tick, data_flags=flags)
-            rhythms.append((tick, at, flags))
-        for index, (tick, at, flags) in enumerate(rhythms):
-            right = rhythms[index + 1] if index + 1 < len(rhythms) else None
-            joined = right is not None and (tick - start) // 480 == (right[0] - start) // 480
-            for level in range(flags):
-                other = right[1] if joined and right[2] > level else at + 9
-                # 吉他编配规则闭环修复：修改横梁跟随TAB，旧root式保留。
-                # svg_node(root, 'line', x1=at, y1=465 - level * 5, x2=other, y2=465 - level * 5, stroke='#273c48', stroke_width=2)
-                svg_node(tab_root, 'line', x1=at, y1=465 - level * 5, x2=other, y2=465 - level * 5, stroke='#273c48', stroke_width=2)
+        draw_tab_rhythm(tab_root, project['arrangements']['guitar'], measure, attacks, x, explicit)
         # 4/4可选右手与实时谱面试听：新增同一TAB上标出扫向、合拨、空扫／制音及完整余音。
         draw_action_marks(tab_root,project['arrangements']['guitar'],start,end,x)
+        for event in techniques:
+            if start <= event['start_tick'] < end:
+                tab_root.append(technique_group(event, x(event['start_tick']), x(event['target_tick']),
+                                                337 + (event['string']-1)*18))
     return ET.tostring(root, encoding='unicode')
 
 
@@ -611,7 +684,7 @@ def write_variable_repeat_score(project, folder):
         expected = [m for offset in range(block['length_bars']) for o in block['occurrences'] for m in [o['first'] + offset]]
         if source_measures != expected:
             layer_errors.append('多遍人声层未覆盖全部来源小节：' + block['id'])
-        tab_ids = [n.get('data-note-id') for n in root.iter() if n.get('data-string')]
+        tab_ids = [n.get('data-note-id') for n in root.iter() if n.get('data-string') and n.get('data-note-id')]
         # 扫弦箭头与实际弦组记谱修正：新增复用阅读谱从真实箭头／指型读取扫弦音，不能把合法箭头误判为漏音。
         from guitar_strum_notation import read_visible_strums
         swept,arrow_errors=read_visible_strums(root,project['arrangements']['guitar'])
@@ -686,30 +759,39 @@ def readable_notation_blocks(project, measures, native_width_budget=2000, maximu
 # def export_revision(project_path, output, instruments=None):
 def export_revision(project_path, output, instruments=None, preserve_audio_from=None):
     # 最小拍轴与词音伴奏修复：新增独立交付，音乐未决标志始终随谱面／工程保存，禁止调用正常入口更新。
-    import soundfile as sf
     root_dir = Path(__file__).resolve().parents[1]
-    output = require_isolated_output(output, root_dir)
-    output.mkdir(parents=True, exist_ok=True)
     project = score.read_json(project_path)
+    preview = root_dir / 'HTML/runtime/inst_v2_preview'
+    if not (project.get('instrumental_arrangement_v2') and Path(output).resolve().is_relative_to(preview.resolve())):
+        output = require_isolated_output(output, root_dir)
+    return _export_project_revision(project, output, instruments, preserve_audio_from)
+
+
+def _export_project_revision(project, output, instruments=None, preserve_audio_from=None):
+    import soundfile as sf
+    output=Path(output)
+    output.mkdir(parents=True,exist_ok=True)
     voice = project['accepted_vocal_project']
     # 4/4可选右手与实时谱面试听：新增实际选型守卫先于旧时间层证据；旧认证在来源版本验证。
     from guitar_pattern_selection import has_selection, legacy_source, require_selection
     selection_active = has_selection(project)
     if selection_active:require_selection(project)
     # 局部两拍过渡听辨修订：新增无重合成的原音频继承守卫；并验证新边界不能改变任何实际音乐字段。
-    if project.get('bar_boundary_revision'):
+    if project.get('bar_boundary_revision') and not project.get('instrumental_arrangement_v2'):
         from reviewed_bar_boundaries import verify_revision
         # 4/4可选右手与实时谱面试听：修改仅授权右手新版本使用已绑定的旧分组来源。
         # verify_revision(project)
         verify_revision(legacy_source(project) if selection_active else project)
     if preserve_audio_from is not None:
         import shutil
+        if project.get('instrumental_arrangement_v2'):
+            raise ValueError('器乐已重新编配，需要从定稿音符合成试听')
         if not project.get('bar_boundary_revision'):raise ValueError('只有冻结音乐的局部小节修订可继承原试听')
         preserve_audio_from=Path(preserve_audio_from).resolve()
         if preserve_audio_from!=Path(project['bar_boundary_revision']['source_project']).parent.resolve():
             raise ValueError('试听不是绑定的原工程')
     # 慢拍单位与两曲最小修订：新增普通时间导出同样验证完整共享分析的原工程投影，不可只保留新摘要。
-    if voice.get('meter_unit_correction'):
+    if voice.get('meter_unit_correction') and not project.get('instrumental_arrangement_v2'):
         from meter_unit_entry import verify_projected_shared
         # 4/4可选右手与实时谱面试听：修改原单位投影在祖先重放，新声部与时间保护由选型守卫验证。
         # verify_projected_shared(project)
@@ -740,12 +822,12 @@ def export_revision(project_path, output, instruments=None, preserve_audio_from=
     binding = project['shared_analysis']['input_binding']
     duration = voice.get('time_only_revision', {}).get('source_duration_seconds', binding['sources']['mix']['duration_seconds'])
     source = binding['sources']['vocals']
-    if score.sha256(source['path']) != source['sha256']:
+    if score.sha256(local_path(source['path'])) != source['sha256']:
         raise ValueError('合播原唱来源已改变')
     raw, rate = sf.read(local_path(source['path']), dtype='float32', always_2d=True)
     original_voice, placement = align_samples(raw, rate, 22050, source.get('offset_seconds', 0.), math.ceil(duration * 22050))
     # 最小拍轴与词音伴奏修复：新增统一试听增益，分离原唱允许浮点峰值大于1，写16bit前不能截掉瞬态；原始文件保持。
-    voice_scale = min(1., .97 / max(1e-9, float(np.max(abs(original_voice)))))
+    voice_scale = min(1., WAV_CEILING / max(1e-9, float(np.max(abs(original_voice)))))
     original_voice *= voice_scale
     alignment = {'sample_rate': 22050, 'source_sha256': source['sha256'], 'frames': len(original_voice),
                  'origin_song_seconds': 0., 'channels': original_voice.shape[1], 'duration_seconds': duration,
@@ -1143,7 +1225,7 @@ def refresh_original_singer(project_path, output):
     # duration = voice['time_only_revision']['source_duration_seconds']
     duration = voice.get('time_only_revision', {}).get('source_duration_seconds', project['shared_analysis']['input_binding']['sources']['mix']['duration_seconds'])
     samples, placement = align_samples(raw, rate, 22050, source.get('offset_seconds', 0.), math.ceil(duration * 22050))
-    scale = min(1., .97 / max(1e-9, float(np.max(abs(samples)))))
+    scale = min(1., WAV_CEILING / max(1e-9, float(np.max(abs(samples)))))
     samples *= scale
     meta = {'sample_rate': 22050, 'source_sha256': source['sha256'], 'frames': len(samples), 'channels': samples.shape[1],
             'duration_seconds': duration, 'origin_song_seconds': 0., 'voice_scale': scale,

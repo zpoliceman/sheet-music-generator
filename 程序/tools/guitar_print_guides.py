@@ -7,6 +7,7 @@ import json
 
 from accompaniment_analysis import CHORD_TYPES
 from accompaniment_arrange import TUNING, grip_info
+from approved_guitar_grips import approved, approved_fingering, chord_key
 from guitar_capo import capo_at
 from guitar_chord_diagrams import draw_diagram
 from guitar_full_grips import diagram_name, full_entries, song_grip
@@ -50,20 +51,47 @@ def partial_grip(chord, capo):
     return max(candidates,key=lambda option:option[0])[1] if candidates else {}
 
 
+def opening_no_chord(project):
+    bars = project.get('harmony_v2', {}).get('measures', ())
+    if not bars or bars[0]['events']:
+        return False
+    first = bars[0]
+    return any(row['name'] == 'N.C.' and row['start_tick'] <= first['start_tick']
+               and row['end_tick'] >= first['end_tick']
+               for row in project['arrangements']['guitar'].get('readable_harmony', ()))
+
+
 def chart_library(project):
+    if project.get('printed_default_source') and project.get('published_default_guide'):
+        return project['published_default_guide']
     guitar = project['arrangements']['guitar']
     shared = project['shared_analysis']
+    harmony = guitar.get('readable_harmony') or shared.get('arranged_harmony') or shared.get('harmony', [])
+    no_chord = sorted((h['start_tick'], h['end_tick']) for h in harmony if h.get('name') == 'N.C.')
     shapes = {}
     templates = {}
     intervals = []
     for chart in guitar.get('fingering_diagrams', []):
+        # 器乐参考图由下方的段落和和弦窗生成。逐行谱所需的同一张图不计为唱段。
+        if chart.get('source')=='instrumental_pure_strum':
+            continue
         key = (chart.get('root_pc'), chart.get('quality'), chart.get('bass_pc'), chart.get('capo', 0))
         shapes.setdefault(key, chart)
-        intervals.append((chart['start_tick'], chart['end_tick'], chart, 'sung'))
+        start, end = chart['start_tick'], chart['end_tick']
+        for a,b in no_chord:
+            if a>=end:
+                break
+            if b<=start:
+                continue
+            if start<a:
+                intervals.append((start,a,chart,'sung'))
+            start=b
+        if start<end:
+            intervals.append((start,end,chart,'sung'))
 
     onsets = sorted({n['start_tick'] for n in guitar.get('notes', [])})
-    harmony = guitar.get('readable_harmony') or shared.get('arranged_harmony') or shared.get('harmony', [])
-    sections = [s for s in shared.get('sections', []) if s['kind'] in ('intro','interlude')]
+    instrumental = ('intro','interlude','outro','instrumental')
+    sections = [s for s in shared.get('sections', []) if s['kind'] in instrumental]
     notes=sorted(guitar.get('notes',[]),key=lambda n:n['start_tick'])
     ticks=[n['start_tick'] for n in notes]
     played=defaultdict(Counter)
@@ -104,10 +132,13 @@ def chart_library(project):
                     shapes[key]=({**info, 'position':max(1,info['position']), 'frets':frets,
                                   'shape_name':diagram_name(chord,capo,True), 'sounding_name':chord['name'],
                                   'simplified':simplified,'capo':capo} if info else None)
-                if shapes[key] is not None:
-                    intervals.append((tick,b,{**shapes[key],'chord_id':chord['id']},section['kind']))
+                shape = shapes[key] or guitar.get('approved_guide_changes', {}).get(str(tick))
+                if shape is not None:
+                    intervals.append((tick,b,{**shape,'chord_id':chord['id']},section['kind']))
 
     spans=[]
+    grips={}
+    approved_groups=approved() or {}
     last_shape=None
     for start,end,chart,role in sorted(intervals,key=lambda r:(r[0],r[3]!='sung')):
         if end<=start:
@@ -122,20 +153,32 @@ def chart_library(project):
                 spans[-1]['end']=start
                 if spans[-1]['start']==start:
                     spans.pop()
-        signature=(chart['shape_name'],chart.get('capo',0),tuple(sorted((int(s),f) for s,f in chart['frets'].items())),
+        replacement=guitar.get('approved_guide_changes',{}).get(str(start))
+        if replacement:
+            chart={**chart,**replacement}
+        frets={int(s):f for s,f in chart['frets'].items()}
+        if approved_groups and not chart.get('simplified'):
+            row=approved_groups.get(chord_key(chart['shape_name']), {}).get(tuple(frets.get(s,-1) for s in range(6,0,-1)))
+            if row:
+                chart={**chart, **approved_fingering(row)}
+        signature=(chart['shape_name'],chart.get('capo',0),tuple(sorted(frets.items())),
                    bool(chart.get('simplified')),tuple(chart.get('barre') or ()))
         if signature not in templates:
             ident=str(len(templates)+1)
             drawing=draw_diagram({**chart,'display_id':'guide_'+ident,'draw_tick':0,'display_end_tick':1,
                                   'id':'guide_'+ident,'chord_id':chart['chord_id']},0.)
             templates[signature]=(ident,ET.tostring(drawing,encoding='unicode'))
+            grips[ident]=dict(name=signature[0],frets=frets,barre=signature[4] or None,
+                              **{k:chart[k] for k in ('fingers','finger_count') if k in chart})
         ident=templates[signature][0]
+        interrupted = spans and any(a < start and spans[-1]['end'] < b for a,b in no_chord)
         spans.append(dict(start=start,end=end,shape=ident,chord=chart['chord_id'],role=role,
-                          changed=signature!=last_shape))
+                          changed=signature!=last_shape or bool(interrupted)))
         last_shape=signature
-    return dict(version=1,templates={ident:svg for ident,svg in templates.values()},
-                grips={ident:dict(name=sig[0],frets=dict(sig[2]),barre=sig[4] or None)
-                       for sig,(ident,_) in templates.items()},spans=spans)
+    result = dict(version=1,templates={ident:svg for ident,svg in templates.values()},grips=grips,spans=spans)
+    if opening_no_chord(project):
+        result['opening_no_chord'] = True
+    return result
 
 
 if __name__=='__main__':

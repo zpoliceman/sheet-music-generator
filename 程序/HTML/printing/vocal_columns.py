@@ -26,7 +26,9 @@ def vocal_columns(scene, compact=False):
             _,x,y,value,size,_,anchor,weight=item
             width=(bold_width if weight=='bold' else text_width)(value,size)
             lo=-{'middle':.5,'end':1.}.get(anchor,0.)*width
-            take(x,y,lo,lo+width)
+            # 倚音只比主音高 12 个绘图单位，两种数字在竖直方向相交。
+            # 共用横向留白约束，保留倚音原来的大小、高度和先后次序。
+            take(x,118 if y==106 else y,lo,lo+width)
         elif item[0]=='dot':
             _,x,y,r,*_=item
             take(x,118,-r,r)

@@ -139,6 +139,12 @@ def main():
         replace_vocal_barlines(xml, sorted(edges))
         # 各行使用相同纸宽。只移动各拍的横坐标，字形和上下距离沿用原图。
         xml=warp(xml,fit_vocal_columns(points,paper_width-2*inset,inset))
+        # 密集短音的第三条减时线靠近歌词上沿。歌词和延长线一起下移，
+        # 让打印程序按新的实际墨迹边界计算行高和分页。
+        for element in xml.iter():
+            if ((element.tag.endswith('}text') and element.get('y')=='171')
+                    or (element.tag.endswith('}line') and element.get('y1')==element.get('y2')=='177')):
+                element.set('transform','translate(0 7)')
         height=xml.get('viewBox').split()[-1]
         xml.set('viewBox',f'0 0 {paper_width} {height}')
         xml.set('width',str(paper_width))

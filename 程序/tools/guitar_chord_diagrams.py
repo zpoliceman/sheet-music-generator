@@ -9,6 +9,7 @@ import re
 import xml.etree.ElementTree as ET
 from accompaniment_arrange import TUNING,grip_info
 from accompaniment_analysis import CHORD_TYPES,chord_name,pc_name
+from approved_guitar_grips import diagram_start_fret
 from score_export import key_definition
 
 NS='http://www.w3.org/2000/svg'
@@ -213,7 +214,7 @@ def draw_diagram(chart,center):
                font_size=12 if len(chart['shape_name'])>8 else 15,text_anchor='middle',font_weight='bold')
     title.text=chart['shape_name']+('（简）' if chart['simplified'] else '')
     left,top,dx,dy=center-27.5,70.,11.,13.
-    frets={int(s):f for s,f in chart['frets'].items()};position=chart['position']
+    frets={int(s):f for s,f in chart['frets'].items()};position=diagram_start_fret(frets)
     rows=max(4,max(frets.values(),default=0)-position+1)
     label=node('text',x=left-7,y=top+8,fill='#111',font_family='Microsoft YaHei, sans-serif',
                font_size=10,text_anchor='end',class_='position-label')

@@ -25,6 +25,7 @@ from accompaniment_texture_policy import arranged_texture_label
 from guitar_chord_diagrams import prepare_diagrams,visible_diagrams,draw_diagram,read_diagram,TOP_SPACE
 # 空弦沿用指型X表示：新增实际左手基础按位及新版显示配置。
 from guitar_chord_diagrams import left_hand_fret,set_tab_display
+from approved_guitar_grips import diagram_start_fret
 # 六线谱同拍节奏连线：新增按真实时值的同拍横梁和独立几何读回。
 from guitar_rhythm_beams import prepare_rhythm,rhythm_events,draw_rhythm,validate_rhythm
 # 常用指型与器乐独奏：新增完整持握和器乐独奏策略的语义/时序验收。
@@ -43,7 +44,7 @@ from guitar_regular_rhythm import validate_regular_rhythm
 # 结构稳定伴奏与人声合播：新增分段夹位、原歌手合播与四小节验证。
 from guitar_capo import capo_at,fret_at,validate_capo
 from guitar_structure_validation import validate_structure
-from accompaniment_vocal_playback import prepare_vocals,write_singing_preview,singing_player_html,validate_singing_preview
+from accompaniment_vocal_playback import WAV_CEILING,prepare_vocals,write_singing_preview,singing_player_html,validate_singing_preview
 # 相似乐句和弦框架复用：新增导出共同进行视图；存储仍保留原始声学和声及派生计划。
 from phrase_harmony_plan import arrangement_view
 
@@ -150,6 +151,48 @@ def xml_attributes(parent, key, meter, instrument, capo=0, initial=False, capo_c
 
 
 # 和弦弹唱与伴奏编配：新增多声部切片，长音跨攻击/小节以真实延音保留，不缩成等长和弦。
+def _exact_slices(a,b,bar):
+    """Keep the exact acoustic release in divisions with a proportional notated value."""
+    if a%120==0 and b%120==0:
+        return score.split_interval(a,b,bar)
+    from fractions import Fraction
+    length=b-a
+    ticks,kind,dots=min((d for d in score.DURATIONS if d[0]>=120),key=lambda d:abs(d[0]-length))
+    ratio=Fraction(ticks,length)
+    return [dict(start_tick=a,duration_ticks=length,type=kind,dots=dots,ratio=ratio)]
+
+
+def _xml_ratio(node,duration):
+    ratio=duration.get('ratio')
+    if ratio and ratio!=1:
+        time=tag(node,'time-modification')
+        tag(time,'actual-notes',ratio.numerator)
+        tag(time,'normal-notes',ratio.denominator)
+
+
+def _export_final_guitar(project, output):
+    from export_timing_revision import _export_project_revision
+    from shutil import copyfile,copytree
+    from tempfile import TemporaryDirectory
+    # Both exporters produce a vocal_buffer.js. The accepted legacy piano can use
+    # a different audio origin and duration, so keep the finalized guitar's player local.
+    with TemporaryDirectory(dir=output,prefix='instrumental-export-') as name:
+        stage=Path(name)
+        report=_export_project_revision(project,stage,['guitar'])['guitar']
+        folder=output/'guitar'
+        copytree(stage/'guitar',folder,dirs_exist_ok=True)
+        for asset in ('original_vocals.ogg','vocal_buffer.js'):
+            copyfile(stage/'audio'/asset,folder/asset)
+        for page in (folder/'score.html',folder/'score_full.html'):
+            if page.is_file():
+                html_text=page.read_text('utf-8')
+                for asset in ('original_vocals.ogg','vocal_buffer.js'):
+                    html_text=html_text.replace('../audio/'+asset,asset)
+                page.write_text(html_text,'utf-8')
+        copyfile(folder/'score.mid',folder/'accompaniment.mid')
+    return report
+
+
 def build_musicxml(shared,vocal,arrangement):
     # 4/4可选右手与实时谱面试听：新增自然余音只在记谱视图按拍写，实际工程及发声时刻不改。
     from guitar_pattern_performance import notation_notes
@@ -263,12 +306,14 @@ def build_musicxml(shared,vocal,arrangement):
                 if lane_index==0 and a in chord_starts:
                     chord=harmony_at(shared,a)
                     if chord['name']!='N.C.':xml_harmony(measure,chord)
-                for duration in score.split_interval(a,b,bar):
+                slices=_exact_slices if arrangement.get('instrumental_arrangement_v2') else score.split_interval
+                for duration in slices(a,b,bar):
                     tick=duration['start_tick'];length=duration['duration_ticks']
                     if not active:
                         node=tag(measure,'note',id=f'{instrument}_rest_{number}_{hand}_{tick}')
                         tag(node,'rest');tag(node,'duration',length);tag(node,'voice',staff);tag(node,'type',duration['type'])
                         for _ in range(duration['dots']):tag(node,'dot')
+                        _xml_ratio(node,duration)
                         if instrument=='piano':tag(node,'staff',staff)
                         lane_primary.append((node,tick,length,0))
                         continue
@@ -284,6 +329,7 @@ def build_musicxml(shared,vocal,arrangement):
                         if begin:tag(node,'tie',type='start')
                         tag(node,'voice',staff);tag(node,'type',duration['type'])
                         for _ in range(duration['dots']):tag(node,'dot')
+                        _xml_ratio(node,duration)
                         if instrument=='piano':
                             if not stop and alter!=accidentals.get((step,octave),default[step]):
                                 tag(node,'accidental',{-2:'flat-flat',-1:'flat',0:'natural',1:'sharp',2:'double-sharp'}[alter])
@@ -388,6 +434,8 @@ def write_midi(path,arrangement,vocal):
     segments=vocal['notation'].get('key_segments',[]) or [{'start_tick':0,'key':vocal['notation']['key']}]
     for segment in segments:
         key=segment['key'];events.append((segment.get('start_tick',0),-1,mido.MetaMessage('key_signature',key=key['tonic']+('m' if key['mode']=='minor' else ''))))
+    if arrangement.get('instrumental_arrangement_v2'):
+        events=[e for e in events if e[0]<=vocal['statistics']['total_ticks']]
     def append_events(track,items):
         previous=0
         for tick,priority,message in sorted(items,key=lambda x:(x[0],x[1])):
@@ -395,14 +443,16 @@ def write_midi(path,arrangement,vocal):
         track.append(mido.MetaMessage('end_of_track',time=max(0,vocal['statistics']['total_ticks']-previous)))
     append_events(conductor,events)
     channels=range(6) if arrangement['instrument']=='guitar' else range(2)
+    from guitar_pattern_performance import performance_notes
+    from guitar_performance_actions import project_legato
+    played=project_legato(arrangement,performance_notes(arrangement))
     for channel in channels:
         track=mido.MidiTrack();midi.tracks.append(track)
         values=[(0,-4,mido.MetaMessage('track_name',name='String '+str(6-channel) if arrangement['instrument']=='guitar' else ('Right hand' if channel==0 else 'Left hand'))),
                 (0,-3,mido.Message('program_change',channel=channel,program=24 if arrangement['instrument']=='guitar' else 0))]
         # 4/4可选右手与实时谱面试听：修改MIDI使用经方向和实际弦组验证的同一演奏投影。
         # for note in arrangement['notes']:
-        from guitar_pattern_performance import performance_notes
-        for note in performance_notes(arrangement):
+        for note in played:
             destination=6-note['string'] if arrangement['instrument']=='guitar' else (0 if note['hand']=='right' else 1)
             if destination!=channel:continue
             values.extend([(note['start_tick'],2,mido.Message('note_on',channel=channel,note=note['pitch_midi'],velocity=note['velocity'])),
@@ -437,7 +487,8 @@ def validate_midi(path,arrangement,vocal):
     if sorted(observed)!=expected:errors.append('midi_pitch_interval_or_channel_differs_from_project')
     if active:errors.append('midi_unreleased_notes')
     if end!=vocal['statistics']['total_ticks']:errors.append('midi_total_duration_mismatch')
-    expected_tempos=sorted((t['tick'],mido.bpm2tempo(t['bpm'])) for t in vocal['tempo_events'])
+    expected_tempos=sorted((t['tick'],mido.bpm2tempo(t['bpm'])) for t in vocal['tempo_events']
+                           if not arrangement.get('instrumental_arrangement_v2') or t['tick']<=vocal['statistics']['total_ticks'])
     if sorted(tempos)!=expected_tempos:errors.append('midi_tempo_map_mismatch')
     return {'valid':not errors,'errors':errors,'note_count':len(observed),'total_ticks':end,'ticks_per_beat':midi.ticks_per_beat,
             'exact_pitches_intervals_channels_and_tempo':not errors}
@@ -457,6 +508,16 @@ def _synthesis_buffer(arrangement,vocal,sample_rate=22050,start_tick=None,end_ti
     if start_tick is not None:
         origin=clock.seconds(start_tick)
         duration=clock.seconds(clock.total_ticks if end_tick is None else end_tick)-origin
+    if arrangement.get('instrument')=='guitar' and (arrangement.get('default_pattern_actions')
+                                                     or arrangement.get('instrumental_techniques')
+                                                     or arrangement.get('selected_pattern_actions')):
+        from guitar_pattern_performance import performance_notes
+        from score_audio_delivery import guitar_buffer, performance_dynamics
+        rests=arrangement.get('instrumental_arrangement_v2',{}).get('rest_intervals',arrangement.get('rest_intervals',()))
+        # 网页与成品共用逐弦起音、段落和动作力度。反复展开后的段落按实际拍位读取。
+        notes=performance_dynamics(arrangement,performance_notes(arrangement),
+                                   arrangement.get('pure_strum_sections', ()))
+        return guitar_buffer(notes,clock,math.ceil(duration*sample_rate),rests,sample_rate,origin),origin
     output=np.zeros(math.ceil(duration*sample_rate),dtype=np.float32)
     pedal=sorted(arrangement.get('pedal',[]),key=lambda x:(x['tick'],bool(x['value'])))
     # 4/4可选右手与实时谱面试听：修改音频与MIDI共用逐弦扫过的发声顺序，默认音符列表原样传递。
@@ -506,19 +567,28 @@ def synthesize(path,arrangement,vocal,sample_rate=22050):
     output,origin=_synthesis_buffer(arrangement,vocal,sample_rate)
     peak=float(np.max(np.abs(output))) if len(output) else 0
     reference_peak=peak
-    if arrangement.get('instrumental_expression'):
+    final = arrangement.get('instrumental_arrangement_v2')
+    if final and 'rest_intervals' in final:
+        rests = final['rest_intervals']
+    elif arrangement.get('instrumental_expression'):
         from guitar_instrumental_expression import expression_parent
         original=expression_parent(arrangement)['arrangements']['guitar']
         reference,_=_synthesis_buffer(original,vocal,sample_rate)
         reference_peak=float(np.max(np.abs(reference))) if len(reference) else peak
         # 器乐背景休止与旋律突出：新增真实秒窗口内强制静音，合成响尾不能漏进已确认休止。
-        for rest in arrangement['instrumental_expression']['settings']['rest_intervals']:
-            a=max(0,math.floor((rest['start_seconds']-origin)*sample_rate))
-            b=min(len(output),math.ceil((rest['end_seconds']-origin)*sample_rate))
+        rests = arrangement['instrumental_expression']['settings']['rest_intervals']
+    else:
+        rests = []
+    for rest in rests:
+        a=max(0,math.floor((rest['start_seconds']-origin)*sample_rate))
+        b=min(len(output),math.ceil((rest['end_seconds']-origin)*sample_rate))
+        if a < b:
             output[a:b]=0
+    if rests:
         peak=float(np.max(np.abs(output))) if len(output) else 0
-    normalization_gain=.86/reference_peak if reference_peak>0 else 1.
-    headroom_scale=min(1.,.995/(peak*normalization_gain)) if peak>0 else 1.
+    target=.88 if any(arrangement.get(k) for k in ('default_pattern_actions','selected_pattern_actions','instrumental_techniques')) else .86
+    normalization_gain=target/reference_peak if reference_peak>0 else 1.
+    headroom_scale=min(1.,WAV_CEILING/(peak*normalization_gain)) if peak>0 else 1.
     output*=normalization_gain*headroom_scale
     if not np.isfinite(output).all():raise ValueError('试听合成非有限值。')
     sf.write(str(path),output,sample_rate,subtype='PCM_16')
@@ -1272,7 +1342,7 @@ def validate_tab(rows,arrangement):
                     expected_frets={s:plan['frets'].get(str(s),-1) for s in range(1,7)}
                     # 空弦沿用指型X表示：修改，原仅比黑点/起始品保留；可见横按同样必须匹配。
                     # if decoded['frets']!=expected_frets or decoded['position']!=plan['position']:
-                    if decoded['frets']!=expected_frets or decoded['position']!=plan['position'] or decoded['barre']!=plan.get('barre'):
+                    if decoded['frets']!=expected_frets or decoded['position']!=diagram_start_fret(expected_frets) or decoded['barre']!=plan.get('barre'):
                         raise ValueError('可见指型与实际按法不符。')
                     if not plan['start_tick']<=decoded['start_tick']<decoded['end_tick']<=plan['end_tick']:
                         raise ValueError('指型持续区间不符。')
@@ -1379,31 +1449,54 @@ def validate_tab(rows,arrangement):
 # def export_all(output,shared,vocal,arrangements,preserve_piano_from=None):
 # 旧工程功能自动升级与三曲器乐表现统一：修改导出签名，旧调用保留；支持原人声交付字节保护。
 # def export_all(output,shared,vocal,arrangements,preserve_piano_from=None,fold_repeats=False):
-def export_all(output,shared,vocal,arrangements,preserve_piano_from=None,fold_repeats=False,preserve_vocals_from=None):
+def export_all(output,shared,vocal,arrangements,preserve_piano_from=None,fold_repeats=False,preserve_vocals_from=None,
+               final_guitar_analysis_dir=None):
     # 吉他编配规则与统一验收修复：新增旧参数式API无法携带原声验收和原工程绑定，遇到新修订必须走完整工程入口。
-    if arrangements.get('guitar', {}).get('guitar_readability_revision'):
+    bound_final=bool(arrangements.get('guitar',{}).get('instrumental_arrangement_v2'))
+    if arrangements.get('guitar', {}).get('guitar_readability_revision') and not bound_final:
         raise ValueError('吉他修订数据须从完整project使用新版吉他修订入口导出；旧参数式导出会丢失原声验收。')
     # 原声覆盖与选音归属通用修复：新增公开导出也检查实际源覆盖，不能绕过CLI交付空白伴奏。
     from source_accompaniment_quality import validate_source_coverage
-    source_check=validate_source_coverage(shared,vocal,arrangements)
-    if not source_check['valid']:raise ValueError('导出原声覆盖缺失：'+str(source_check['errors'][:8]))
+    final_project={}
+    if bound_final:
+        from instrumental_finalization_v2 import replay_final_project
+        from guitar_readability_acceptance import _check_historical_score
+        final_project,_=replay_final_project(shared,vocal,arrangements['guitar'],check_predecessor=_check_historical_score)
+        final_project['arrangements']=arrangements
+    else:
+        source_check=validate_source_coverage(shared,vocal,arrangements)
+        if not source_check['valid']:raise ValueError('导出原声覆盖缺失：'+str(source_check['errors'][:8]))
     # 相似乐句和弦框架复用：新增谱、指型、复核与试听共用实际视图，不覆盖原声学分析。
-    storage_shared=shared;shared=arrangement_view(shared,vocal)
+    storage_shared=shared
+    shared=({**shared,'harmony':shared.get('arranged_harmony',shared['harmony']),'_phrase_harmony_view':True}
+            if bound_final else arrangement_view(shared,vocal))
     # 器乐背景休止与旋律突出：新增公开导出也严格重放表现来源，避免绕过CLI直接伪造休止或重音。
-    if arrangements['guitar'].get('instrumental_expression'):
+    if not bound_final and arrangements['guitar'].get('instrumental_expression'):
         from guitar_instrumental_expression import validate_expression
         expression_check=validate_expression(shared,vocal,arrangements['guitar'],replay=True)
         if not expression_check['valid']:raise ValueError('器乐表现来源复演失败：'+str(expression_check['errors'][:6]))
     # 器乐低弦分解填充：新增公开导出入口完整来源重放，不能绕过CLI直接输出伪造填充音。
-    if arrangements['guitar'].get('instrumental_flow'):
+    if not bound_final and arrangements['guitar'].get('instrumental_flow'):
         from guitar_instrumental_flow import validate_flow
         flow_check=validate_flow(shared,vocal,arrangements['guitar'],replay=True)
         if not flow_check['valid']:raise ValueError('器乐低弦织体来源复演失败：'+str(flow_check['errors'][:6]))
     # 原曲器乐旋律骨干重提取：新增公开导出入口也复演源证据，不能绕过CLI校验直接交付伪造骨干。
-    if arrangements['guitar'].get('instrumental_source_backbone'):
+    if not bound_final and arrangements['guitar'].get('instrumental_source_backbone'):
         from instrumental_source_melody import validate_source_backbone
         source_check=validate_source_backbone(shared,vocal,arrangements['guitar'],replay=True)
         if not source_check['valid']:raise ValueError('原曲器乐骨干来源复演失败：'+str(source_check['errors'][:6]))
+    if final_guitar_analysis_dir is not None and not bound_final:
+        from instrumental_finalization_v2 import finish_generated_guitar
+        final_project = dict(shared_analysis=storage_shared, accepted_vocal_project=vocal,
+                             arrangements=arrangements)
+        finish_generated_guitar(final_project, output, final_guitar_analysis_dir)
+        storage_shared = final_project['shared_analysis']
+        vocal, arrangements = final_project['accepted_vocal_project'], final_project['arrangements']
+        if final_project.get('instrumental_arrangement_v2'):
+            shared={**storage_shared,'harmony':storage_shared.get('arranged_harmony',storage_shared['harmony']),
+                    '_phrase_harmony_view':True}
+        else:
+            shared=arrangement_view(storage_shared,vocal)
     from accompaniment_arrange import validate_playability
     # 结构稳定伴奏与人声合播：修改，原代码注释保留。
     # output=Path(output);output.mkdir(parents=True,exist_ok=True);clock=SongClock(vocal)
@@ -1424,6 +1517,13 @@ def export_all(output,shared,vocal,arrangements,preserve_piano_from=None,fold_re
                 'vocal_project_sha256':shared['input_binding']['vocal_project_sha256'],'instruments':{}}
     for instrument,arrangement in arrangements.items():
         folder=output/instrument;folder.mkdir(parents=True,exist_ok=True)
+        if instrument=='guitar' and final_project.get('instrumental_arrangement_v2'):
+            # The fixed-bar exporter cannot represent the projected pickup or a real release
+            # inside a bar. Keep both public MIDI names bound to the same checked bytes.
+            guitar_check=_export_final_guitar(final_project,output)
+            validation['instruments']['guitar']=guitar_check
+            validation['guitar_repeat_layout']=guitar_check['repeat']
+            continue
         # 吉他器乐低把位与指型复用：新增来源相同的钢琴复制与实际XML／MIDI回读，不重合成已认可钢琴。
         if instrument=='piano' and preserve_piano_from is not None:
             from shutil import copytree
@@ -1457,7 +1557,7 @@ def export_all(output,shared,vocal,arrangements,preserve_piano_from=None,fold_re
         # 常用指型与器乐独奏：新增在挑完整指型前先修正实际弦品的持续时序，不以移八度或截音代替。
         # 吉他器乐低把位与指型复用：修改，旧精确换弦入口保留；新联合规划不得被导出阶段再改成另一个按法。
         # if instrument=='guitar':refinger_exact_positions(shared,vocal,arrangement)
-        if instrument=='guitar':
+        if instrument=='guitar' and not final_project:
             if arrangement.get('instrumental_register'):
                 from guitar_instrumental_register import validate_instrumental_register
                 register_check=validate_instrumental_register(shared,vocal,arrangement)
@@ -1468,7 +1568,7 @@ def export_all(output,shared,vocal,arrangements,preserve_piano_from=None,fold_re
         # 和弦指型与X六线谱：新增由实际音符重新派生显示；保持规范XML/MIDI的数字弦品。
         # 常用指型与器乐独奏：修改，原只核查静态覆盖保留；完整导出提供实际速度时间轴。
         # if instrument=='guitar':prepare_diagrams(shared,arrangement)
-        if instrument=='guitar':prepare_diagrams(shared,arrangement,vocal)
+        if instrument=='guitar' and not final_project:prepare_diagrams(shared,arrangement,vocal)
         # 六线谱同拍节奏连线：新增派生的拍号与节奏显示配置，便于独立重导校验。
         if instrument=='guitar':prepare_rhythm(vocal,arrangement)
         # 节奏符号说明与声部对齐：新增导出层共同记谱拍点配置，试听和XML按原音乐导出。
@@ -1570,6 +1670,12 @@ def export_all(output,shared,vocal,arrangements,preserve_piano_from=None,fold_re
              # 'accepted_vocal_project':vocal,'shared_analysis':shared,'arrangements':arrangements,
              'accepted_vocal_project':vocal,'shared_analysis':storage_shared,'arrangements':arrangements,
              'editing':'修改本工程notes的音高/弦品/起止tick或和声后，用--edited-project重新验证导出；不能覆盖原人声工程。'}
+    if final_project:
+        from guitar_song_form import source_digest
+        project.update(final_project)
+        digest = source_digest(project)
+        project['instrumental_rhythm_v2']['source_digest'] = digest
+        project['harmony_v2']['source_digest'] = digest
     save_json(output/'project.json',project);write_review(output,shared,vocal,arrangements)
     # 渴首次吉他编配：修改，总入口只展示实际生成的谱面；原代码注释保留。
     # summary='<h1>'+html.escape(vocal['title'])+' · 吉他与钢琴伴奏</h1><p>共用和声分析，分别为两种乐器编配。人声简谱沿用已认可成果。</p><p class="notice">自动编配初稿：完整曲长已覆盖，和声与原曲织体仍需逐段听审。</p><nav><a href="guitar/score.html">吉他简谱 / 六线谱</a><a href="piano/score.html">钢琴双手谱 + 简谱参考</a><a href="review.html">原曲与分轨复核</a><a href="project.json" download>可编辑工程</a><a href="validation.json">验证记录</a></nav><div class="metrics">'
@@ -1611,7 +1717,7 @@ def export_all(output,shared,vocal,arrangements,preserve_piano_from=None,fold_re
     # 渴首次吉他编配：新增按所选乐器执行，保留各乐器原验证。
     (output/'index.html').write_text(html_page(vocal['title']+' · '+instrument_title,summary),encoding='utf-8')
     # 重复乐句折叠与多遍挂词：新增所有实际音乐验收通过后才折叠，不取代旧TAB／MIDI／来源校验。
-    if fold_repeats:
+    if fold_repeats and not final_project.get('instrumental_arrangement_v2'):
         from guitar_repeat_score import write_repeat_score
         # 旧工程功能自动升级与三曲器乐表现统一：修改反复导出，旧调用保留；正式重新生成需同步刷新展开页的重音。
         # validation['guitar_repeat_layout']=write_repeat_score(output/'guitar',storage_shared,vocal,arrangements['guitar'])
@@ -1623,10 +1729,11 @@ def export_all(output,shared,vocal,arrangements,preserve_piano_from=None,fold_re
     from guitar_readability_acceptance import assess_guitar_readability, require_guitar_readability
     from guitar_repeat_plan import build_repeat_plan
     repeat_path=output/'guitar/repeat_plan.json'
-    repeat_plan=score.read_json(repeat_path) if fold_repeats and repeat_path.is_file() else build_repeat_plan(storage_shared,vocal,arrangements['guitar'])
-    if not fold_repeats:save_json(repeat_path,repeat_plan)
+    variable=bool(final_project.get('instrumental_arrangement_v2'))
+    repeat_plan=score.read_json(repeat_path) if (fold_repeats or variable) and repeat_path.is_file() else build_repeat_plan(storage_shared,vocal,arrangements['guitar'])
+    if not fold_repeats and not variable:save_json(repeat_path,repeat_plan)
     readable=assess_guitar_readability(project,repeat_plan=repeat_plan,output_dir=output)
-    if not fold_repeats and repeat_plan.get('folded_blocks'):
+    if not fold_repeats and not variable and repeat_plan.get('folded_blocks'):
         readable['errors'].append('qualified_long_reuse_missing_from_actual_printed_score')
         readable.update(valid=False,status='failed')
     validation['guitar_readability_acceptance']=readable

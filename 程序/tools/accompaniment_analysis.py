@@ -14,6 +14,13 @@ from score_export import PPQ, TempoMap, read_json, save_json, sha256, key_defini
 
 VERSION = 1
 SR, HOP, LOW_MIDI, HIGH_MIDI = 22050, 512, 24, 96
+HARMONY_FEATURE_ROLES = ('mix', 'accompaniment', 'other', 'bass', 'six_guitar', 'six_piano', 'six_other')
+HARMONY_SOURCE_WEIGHTS = {'other': .30, 'accompaniment': .26, 'mix': .08,
+                          'six_guitar': .14, 'six_piano': .14, 'six_other': .08}
+
+
+def feature_cache_token(digest):
+    return f'v{VERSION}_{digest[:16]}_{SR}_{HOP}_{LOW_MIDI}_{HIGH_MIDI}'
 PITCH_NAMES_FLAT = ('C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B')
 PITCH_NAMES_SHARP = ('C','C#','D','D#','E','F','F#','G','G#','A','A#','B')
 CHORD_TYPES = {
@@ -163,7 +170,7 @@ def extract_features(source, cache_dir, name):
     digest = sha256(source['path'])
     if digest != source['sha256']:
         raise ValueError(f'{name}分轨已改变，需重新绑定来源。')
-    token = f'v{VERSION}_{digest[:16]}_{SR}_{HOP}_{LOW_MIDI}_{HIGH_MIDI}'
+    token = feature_cache_token(digest)
     target, metadata = cache_dir / (token+'.npz'), cache_dir / (token+'.json')
     if target.exists() and metadata.exists():
         meta = read_json(metadata)
@@ -185,7 +192,7 @@ def extract_features(source, cache_dir, name):
         attacks, flux = detect_attacks(times, activations, rms)
     np.savez_compressed(target, times=times, activations=activations, rms=rms, flux=flux)
     save_json(metadata, {'version': VERSION, 'name': name, 'source_sha256': digest, 'source': source,
-                         'attacks': attacks, 'elapsed_seconds': time.perf_counter()-started,
+                         'npz_sha256': sha256(target), 'attacks': attacks, 'elapsed_seconds': time.perf_counter()-started,
                          'method': '36-bin/octave CQT + harmonic-template sparse nonnegative factorization',
                          'not_a_calibrated_transcription_model': True})
     return Features(times, activations, rms, flux, attacks, source)
@@ -437,49 +444,26 @@ def measure_textures(features, clock, project, sections):
     return records
 
 
-# 和弦弹唱与伴奏编配：新增主分析入口，混音/完整伴奏/分轨/认可人声均参加共享和声判断。
-# 局部时序与弱证据通用修复：修改，保留旧入口定义；旧策略默认保持，版本2显式启用目标音区质量。
-# def analyze(binding, project, cache_dir):
-def analyze(binding, project, cache_dir, harmonic_quality=False):
-    clock = SongClock(project); started = time.perf_counter()
-    features = {}
-    for name in ('mix','accompaniment','other','bass','six_guitar','six_piano','six_other'):
-        if name in binding['sources']:
-            print('分析音轨:',name,flush=True)
-            features[name] = extract_features(binding['sources'][name],cache_dir,name)
-    # 原声覆盖与选音归属通用修复：新增局部起音复查，只修改内存派生，不改来源绑定的旧CQT缓存。
-    coverage_audit = {}
-    if harmonic_quality == 3:
-        from source_accompaniment_quality import refine_attacks
-        coverage_audit = {name: refine_attacks(f, mix=features.get('mix')) for name, f in features.items() if name not in ('mix', 'bass')}
-    weights = {'other':.30,'accompaniment':.26,'mix':.08,'six_guitar':.14,'six_piano':.14,'six_other':.08}
+def build_harmony_windows(features, clock, duration_seconds, harmonic_quality=False, drums=None):
+    from harmonic_drum_adaptive import window_energy
+
+    project = clock.project
+    weights = HARMONY_SOURCE_WEIGHTS
+    if drums is not None and not harmonic_quality:
+        harmonic_quality = 1
+    if harmonic_quality in (2, 3):
+        from harmonic_low_register import quality_window
+    elif harmonic_quality:
+        from harmonic_source_quality import quality_window
     windows = []
     for start in range(0,clock.total_ticks,PPQ):
         end = min(clock.total_ticks,start+PPQ)
         sec0,sec1 = clock.seconds(start),clock.seconds(end)
-        # 和弦弹唱与伴奏编配：修改，旧逐轨归一化把近静音吉他噪声放大；保留旧两行。
-        # chromas = {name:f.chroma(sec0+.03,sec1) for name,f in features.items() if name!='bass'}
-        # mixture = sum(weights[name]*chromas[name] for name in chromas) / sum(weights[name] for name in chromas)
-        # 局部时序与弱证据通用修复：修改，旧归一化/宽带门限保留为历史分支；新策略记录有效音区与弱低音质量。
-        # chromas = {name:f.chroma(sec0+.03,sec1,48,84) for name,f in features.items() if name!='bass'}
-        # energies = {name:float(f.rms[f.window(sec0,sec1)].mean()) for name,f in features.items() if name!='bass'}
-        # active_weights = {name:weights[name] for name in chromas if energies[name] >= max(.0002,energies['accompaniment']*.02)}
-        # if not active_weights:
-        #     active_weights={'other':1.}
-        # mixture = sum(active_weights[name]*chromas[name] for name in active_weights) / sum(active_weights.values())
-        # mid_chroma = sum(active_weights[name]*features[name].chroma(sec0+.03,sec1,48,72) for name in active_weights) / sum(active_weights.values())
-        # mixture = .65*mid_chroma + .35*mixture
-        # bass = features['bass'].chroma(sec0,sec1,24,59)
+        energy = float(features['accompaniment'].rms[features['accompaniment'].window(sec0, sec1)].mean())
+        adaptive = window_energy(features, drums, sec0, sec1, energy) if drums is not None else {}
         if harmonic_quality:
-            # 跨曲低音与强拍复用通用修复：修改，旧版本1默认导入保留；只有显式版本2启用跨乐器低音。
-            # from harmonic_source_quality import quality_window
-            # 原声覆盖与选音归属通用修复：修改，v3继续使用有效低音音区质量，旧1／2策略保留。
-            # if harmonic_quality == 2:
-            if harmonic_quality in (2, 3):
-                from harmonic_low_register import quality_window
-            else:
-                from harmonic_source_quality import quality_window
-            chromas,energies,active_weights,mixture,mid_chroma,bass,source_quality=quality_window(features,sec0,sec1,weights)
+            chromas, energies, active_weights, mixture, mid_chroma, bass, source_quality = quality_window(
+                features, sec0, sec1, weights, keep_acc=adaptive.get('keep_acc'))
         else:
             chromas = {name:f.chroma(sec0+.03,sec1,48,84) for name,f in features.items() if name!='bass'}
             energies = {name:float(f.rms[f.window(sec0,sec1)].mean()) for name,f in features.items() if name!='bass'}
@@ -491,14 +475,12 @@ def analyze(binding, project, cache_dir, harmonic_quality=False):
             mixture = .65*mid_chroma + .35*mixture
             bass = features['bass'].chroma(sec0,sec1,24,59)
         voice, raw_voice = vocal_chroma(project,sec0,sec1),vocal_chroma(project,sec0,sec1,True)
-        candidates = score_chord_candidates(mixture,bass,voice,clock.key(start),limit=12)
-        energy = float(features['accompaniment'].rms[features['accompaniment'].window(sec0,sec1)].mean())
         windows.append({'start_tick':start,'end_tick':end,'start_seconds':sec0,'end_seconds':sec1,
                         'key':clock.key(start), 'accompaniment_rms':energy, 'chroma':mixture.tolist(),
                         'source_chromas':{k:v.tolist() for k,v in chromas.items()},
                         'active_source_weights':active_weights, 'harmonic_mid_chroma':mid_chroma.tolist(),
                         'bass_chroma':bass.tolist(),'vocal_notated_chroma':voice.tolist(),'vocal_original_chroma':raw_voice.tolist(),
-                        'candidates':candidates})
+                        **adaptive})
         # 局部时序与弱证据通用修复：新增版本化来源质量审计；旧策略窗口字典不增字段，保持历史可重建。
         if harmonic_quality:
             windows[-1]['harmonic_source_quality']=source_quality
@@ -519,17 +501,22 @@ def analyze(binding, project, cache_dir, harmonic_quality=False):
         window['decoding_chroma']=combined.tolist()
         window['candidates']=score_chord_candidates(combined,np.asarray(window['bass_chroma']),
                               np.asarray(window['vocal_notated_chroma']),window['key'],limit=12)
+    if not windows:
+        return [], []
     choices = decode_harmony(windows)
     # 和弦弹唱与伴奏编配：新增无攻击渐弱延音保护，尾部噪声不创建无来源的新和弦。
-    tone_source=features.get('six_piano',features['other'])
-    reliable_attacks=[a for a in tone_source.attacks if a['strength']>=max(.01,max((r['strength'] for r in tone_source.attacks),default=0)*.006)]
-    energy_floor=max(.0005,float(np.percentile(features['accompaniment'].rms,90))*.015)
-    last_attack=max((a['seconds'] for a in reliable_attacks),default=binding['duration_seconds'])
+    tone_source = features.get('six_piano') or features.get('other') or features['accompaniment']
+    attack_floor = max(.01, max((r['strength'] for r in tone_source.attacks), default=0) * .006)
+    rms_series = ([w.get("harmonic_rms", w["accompaniment_rms"]) for w in windows]
+                  if drums is not None else features['accompaniment'].rms)
+    energy_floor = max(.0005, float(np.percentile(rms_series, 90)) * .015) if len(rms_series) else .0005
+    last_attack = max((a['seconds'] for a in tone_source.attacks if a['strength'] >= attack_floor),
+                      default=duration_seconds)
     for index,window in enumerate(windows):
         if index and window['start_seconds']>last_attack+.5:
             choices[index]=dict(choices[index-1])
             window['sustained_previous_harmony_after_last_attack']=True
-        window['below_harmonic_analysis_energy_floor']=window['accompaniment_rms']<energy_floor
+        window['below_harmonic_analysis_energy_floor']=window.get("harmonic_rms", window["accompaniment_rms"]) < energy_floor
     from chord_bass_line import mark_bass_lines
     mark_bass_lines(windows, choices)
     segments = []
@@ -564,6 +551,30 @@ def analyze(binding, project, cache_dir, harmonic_quality=False):
                              'window_indices':[window_index],'requires_review':margin<.12,
                              'bass_is_inversion':bass_pc!=choice['root_pc'],
                              'kind':'audio_inferred_not_reference_score_copy'})
+    return windows, segments
+
+
+def analyze(binding, project, cache_dir, harmonic_quality=False):
+    from harmonic_drum_adaptive import POLICY, read_drums, read_harmony_features
+
+    clock = SongClock(project); started = time.perf_counter()
+    sources = binding['sources']
+    drums = read_drums(sources.get('drums')) if 'accompaniment' in sources else None
+    if drums is not None:
+        features, inputs = read_harmony_features(sources, (cache_dir,), extract_missing_to=cache_dir)
+        inputs['drums'] = drums.binding
+        harmonic_quality = harmonic_quality or 1
+    else:
+        features = {}
+        for name in HARMONY_FEATURE_ROLES:
+            if name in sources:
+                print('分析音轨:', name, flush=True)
+                features[name] = extract_features(sources[name], cache_dir, name)
+    coverage_audit = {}
+    if harmonic_quality == 3:
+        from source_accompaniment_quality import refine_attacks
+        coverage_audit = {name: refine_attacks(f, mix=features.get('mix')) for name, f in features.items() if name not in ('mix', 'bass')}
+    windows, segments = build_harmony_windows(features, clock, binding['duration_seconds'], harmonic_quality, drums)
     sections = section_ranges(project,binding['duration_seconds'])
     for s in sections:
         s['start_tick']=max(0,round(clock.tick(s['start_seconds']))); s['end_tick']=min(clock.total_ticks,round(clock.tick(s['end_seconds'])))
@@ -584,7 +595,7 @@ def analyze(binding, project, cache_dir, harmonic_quality=False):
                         # 原曲器乐旋律骨干重提取：新增主线方法声明，原和声CQT证据保持独立。
                         'instrumental_melody':'source_bound_polyphonic_onsets_and_continuous_upper_voice_before_guitar_register',
                         'chord_decoder':'voice/bass/multiple-accompaniment evidence + continuity dynamic programming',
-                        'vocal_role':'accepted_melody_prior_not_chord_root_truth', 'source_weights':weights,
+                        'vocal_role':'accepted_melody_prior_not_chord_root_truth', 'source_weights':HARMONY_SOURCE_WEIGHTS.copy(),
                         'guitar_piano_sources':'experimental_supplement_not_independent_ground_truth',
                         'reference_images':'manual_review_only_not_algorithm_input',
                         'scope':'major-key prior; chromatic harmony permitted; no calibrated accuracy claim'},
@@ -614,6 +625,9 @@ def analyze(binding, project, cache_dir, harmonic_quality=False):
                 attack = sustained_attack(texture, features, clock)
                 if attack is not None:
                     texture['sustained_observation'] = attack
+    if drums is not None:
+        result['method']['harmonic_drum_adaptive'] = dict(POLICY)
+        result['harmonic_drum_adaptive_inputs'] = inputs
     return result
 
 

@@ -12,6 +12,7 @@ from urllib.parse import quote, unquote
 import uuid
 
 from recycle_generated import recycle
+from returned_catalogue import HOST_PREFIX, PDF_ROLES, ROLE_SUFFIXES, html_row, new_row
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from workspace_location import local_path
 
@@ -148,7 +149,7 @@ def edition(root, song, project, auxiliary):
     return result
 
 
-def refresh_catalogue(root, song, pdfs):
+def refresh_catalogue(root, song, pdfs, output=None):
     path = root / '全部乐谱.html'
     if not pdfs or not path.is_file():
         return
@@ -156,27 +157,44 @@ def refresh_catalogue(root, song, pdfs):
     text = path.read_text('utf-8-sig')
     if '</tbody>' not in text:
         raise ValueError('全部乐谱入口缺少歌曲列表。')
-    artist, sep, title = song.partition(' - ')
-    if not sep:
-        artist, title = '', song
-    def cell(row):
-        f, pages = row
-        label = '吉他谱' if '吉他' in Path(f).name else '简谱'
-        page = f'，共{pages}页' if pages else ''
-        return f'<td><a href="{quote(f)}" aria-label="打开{html.escape(title,quote=True)}的{label}{page}" target="_blank" rel="noopener">{label}</a></td>'
-    cells = ''.join(cell(r) for r in sorted(pdfs, key=lambda row: '吉他' not in Path(row[0]).name))
+    pdfs = sorted(pdfs, key=lambda row: '吉他' not in Path(row[0]).name)
+    records = {role: dict(path=f, pages=pages) for role, (f, pages) in zip(PDF_ROLES, pdfs)}
+    if output:
+        for role, suffix in ROLE_SUFFIXES.items():
+            if role in PDF_ROLES:
+                continue
+            files = list((root / output).glob('*_' + suffix))
+            if len(files) == 1:
+                records[role] = dict(path=files[0].relative_to(root).as_posix())
+
+    def local_row(first_cell, tail=''):
+        if records.keys() == ROLE_SUFFIXES.keys():
+            return html_row(song, first_cell, records, '')
+        first_cell = re.sub(r' data-score-key="[^"]*"', '', first_cell, count=1)
+        first_cell = first_cell.replace('<tr ', f'<tr data-score-key="{html.escape(song, quote=True)}" ', 1)
+        cells = []
+        for (f, pages), part, label in zip(pdfs, ('guitar', 'vocal'), ('吉他谱', '简谱')):
+            caption = f'打开{song}的{label}' + (f'，共{pages}页' if pages else '')
+            cells.append(f'<td><a data-part="{part}" href="{quote(f)}" aria-label="{html.escape(caption, quote=True)}" '
+                         f'target="_blank" rel="noopener">{label}</a></td>')
+        return first_cell + ''.join(cells) + tail + '</tr>'
+
     rows = re.finditer(r'<tr\b[^>]*>.*?</tr>', text, flags=re.S)
     prefix = '成品乐谱/' + song + '/'
     for match in rows:
-        if any(unquote(f).startswith(prefix) for f in re.findall(r'href="([^"]+)"', match[0])):
-            first = match[0].index('</td>') + len('</td>')
-            text = text[:match.start()] + match[0][:first] + cells + '</tr>' + text[match.end():]
-            break
+        row = match[0]
+        key = re.search(r' data-score-key="([^"]*)"', row.split('>', 1)[0])
+        links = [unquote(f) for f in re.findall(r'href="([^"]+)"', row)]
+        if not (key and html.unescape(key[1]) == song or any(f.startswith(prefix) for f in links)):
+            continue
+        if any(f.startswith(HOST_PREFIX) for f in links):
+            return
+        cells = list(re.finditer(r'</td>', row))
+        replacement = local_row(row[:cells[0].end()], row[cells[2].end():-5])
+        text = text[:match.start()] + replacement + text[match.end():]
+        break
     else:
-        row = (f'<tr data-reference-batch="no" data-search="{html.escape(song.lower(),quote=True)}">'
-               f'<td><span class="song">{html.escape(title)}</span><span class="artist">{html.escape(artist)}</span></td>'
-               + cells + '</tr>\n')
-        text = text.replace('</tbody>', row+'</tbody>', 1)
+        text = text.replace('</tbody>', local_row(new_row(song)) + '\n</tbody>', 1)
     atomic(path, text)
 
 
@@ -268,9 +286,6 @@ def register(root, song, project, auxiliary=(), output=None, pdfs=(), kind='pdf'
                 with Path(file).open('rb') as stream:
                     if stream.read(5)!=b'%PDF-':
                         raise ValueError('成品谱文件无法识别。')
-    if pdfs and output and os.name == 'posix' and root == Path(__file__).resolve().parents[2]:
-        from pdf_delivery import publish
-        publish(root, song, output, [file for file, pages in pdfs], page_counts=dict(pdfs))
     path = state_file(root, song)
     with locked(path.parent):
         state = load(path) if path.exists() else dict(song=song,versions=[],pending={})
@@ -310,7 +325,7 @@ def register(root, song, project, auxiliary=(), output=None, pdfs=(), kind='pdf'
         store(path,state)
         latest = next((r for r in versions if r.get('pdfs')), None)
         if latest:
-            refresh_catalogue(root,song,latest['pdfs'])
+            refresh_catalogue(root, song, latest['pdfs'], latest['outputs'].get('pdf'))
         if state['pending']:
             all_states = [load(f) for f in path.parent.glob('*.json')]
             prune(root,state,all_states,retire)

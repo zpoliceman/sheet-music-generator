@@ -12,6 +12,9 @@ from scipy.signal import resample_poly
 from accompaniment_analysis import SongClock
 from score_export import sha256, save_json
 
+# Leave space for PCM16 rounding below the 0.92 decoded peak limit.
+WAV_CEILING = .919
+
 
 # 结构稳定伴奏与人声合播：新增分块OGG写入，避免Windows libsndfile长数组编码栈溢出。
 def write_ogg(path,samples,sample_rate):
@@ -48,7 +51,7 @@ def prepare_vocals(output,shared,vocal):
     clock=SongClock(vocal);origin=clock.audio_origin_seconds;duration=clock.seconds(clock.total_ticks)-origin
     frames=math.ceil(duration*sr);offset=float(source.get('offset_seconds',0))-origin
     aligned,placement=align_samples(samples,sr,sr,offset,frames)
-    peak=float(np.abs(aligned).max(initial=0));voice_scale=min(1.,.97/max(1e-9,peak));aligned*=voice_scale
+    peak=float(np.abs(aligned).max(initial=0));voice_scale=min(1.,WAV_CEILING/max(1e-9,peak));aligned*=voice_scale
     sf.write(folder/'vocals_aligned.wav',aligned,sr,subtype='PCM_16')
     # 结构稳定伴奏与人声合播：修改，原整数组编码保留；使用固定小块写入长歌曲。
     # sf.write(folder/'vocals_aligned.ogg',aligned,sr,format='OGG',subtype='VORBIS')
@@ -79,7 +82,7 @@ def write_singing_preview(folder,preview_path,voice,voice_meta):
     accompaniment,_=align_samples(accompaniment,asr,sr,0,frames)
     if accompaniment.shape[1]==1 and voice.shape[1]>1:accompaniment=np.repeat(accompaniment,voice.shape[1],axis=1)
     vg,ag=.8,.35;mix=voice*vg+accompaniment*ag
-    peak=float(np.abs(mix).max(initial=0));master=min(1.,.95/max(1e-9,peak));mix*=master
+    peak=float(np.abs(mix).max(initial=0));master=min(1.,WAV_CEILING/max(1e-9,peak));mix*=master
     if not np.isfinite(mix).all():raise ValueError('合播存在非有限样本')
     sf.write(folder/'singing_preview.wav',mix,sr,subtype='PCM_16')
     # 结构稳定伴奏与人声合播：修改，原整数组编码保留；两轨用相同分块编码路径。

@@ -17,11 +17,14 @@ def release_tick(chart,notes,configuration,locked_ids=()):
     version=configuration.get('complete_grip_motion_version',0)
     if version not in (0,1) or type(version) is not int:raise ValueError('未知完整按法换把准备版本')
     if not version:return None
-    if chart.get('common_grip_preference_version')!=2 or not chart.get('stable_vocal_shape_key'):return None
+    explicit = (configuration.get('right_hand_shift_release') == 1 and
+                chart.get('reason') in ('explicit_selection_actual_grip', 'explicit_selection_boundary_voicing_handover'))
+    if not explicit and (chart.get('common_grip_preference_version')!=2 or not chart.get('stable_vocal_shape_key')):return None
     local=[n for n in notes if chart['start_tick']<=n['start_tick']<chart['end_tick']]
     if not local or any(chart.get(k) for k in PROTECTED):return None
     locked=set(locked_ids)|set(configuration.get('locked_note_ids',[]))
-    if any(n['id'] in locked or not n.get('stable_vocal_pattern_id') or any(n.get(k) for k in PROTECTED) for n in local):return None
+    provenance = 'selection_action_id' if explicit else 'stable_vocal_pattern_id'
+    if any(n['id'] in locked or not n.get(provenance) or any(n.get(k) for k in PROTECTED) for n in local):return None
     if any(n['end_tick']>chart['end_tick'] for n in local):return None
     final=max(n['start_tick'] for n in local)
     return final if chart['start_tick']<final<chart['end_tick'] else None

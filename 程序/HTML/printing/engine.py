@@ -21,7 +21,7 @@ sys.path.insert(0,str(ROOT/'tools'))
 from platform_runtime import CHROME, PRINT_PYTHON
 from workspace_location import is_score_source
 from tempo_display import opening_meter, reference_tempo_caption
-from .vertical_profile import SYSTEM_GAP_MM, PX_PER_MM, paginate, PLACE_LABELS, SIDE_MM, TOP_MM, BOTTOM_MM
+from .vertical_profile import FIRST_VOICE_MM, SYSTEM_GAP_MM, PX_PER_MM, paginate, PLACE_LABELS, SIDE_MM, TOP_MM, BOTTOM_MM
 PAGE_W=(210-2*SIDE_MM)*PX_PER_MM
 PAGE_H=(297-TOP_MM-BOTTOM_MM)*PX_PER_MM
 
@@ -49,6 +49,56 @@ def actions(root):
 
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def save(path,data):path.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+
+
+def navigation_and_variant_check(page):
+    return page.locator('.music-row').evaluate_all('''(rows, firstVoicePx) => {
+        const issues=[], variantRows=[];
+        let markerChartPairs=0;
+        const shapes='text,line,path,circle,ellipse,rect,polygon,polyline';
+        function ink(e){
+            const r=e.getBoundingClientRect(), m=e.getScreenCTM(), style=getComputedStyle(e);
+            const half=style.stroke==='none'?0:parseFloat(style.strokeWidth)/2;
+            return {left:r.left-half*Math.hypot(m.a,m.c),right:r.right+half*Math.hypot(m.a,m.c),
+                    top:r.top-half*Math.hypot(m.b,m.d),bottom:r.bottom+half*Math.hypot(m.b,m.d)};
+        }
+        for(const row of rows){
+            const charts=[...row.querySelectorAll('[data-inline-chart]')].map(e=>[e,e.getBoundingClientRect()]);
+            for(const group of row.querySelectorAll('[data-volta-kind],[data-print-marker]')){
+                for(const e of group.querySelectorAll(shapes)){
+                    const a=ink(e);
+                    for(const [chart,b] of charts){
+                        markerChartPairs++;
+                        if(a.left<b.right && b.left<a.right && a.top<b.bottom && b.top<a.bottom)
+                            issues.push({kind:'navigation_chart_overlap',marker:group.dataset.voltaKind||group.dataset.printMarker,
+                                         measure:chart.closest('[data-print-measure]').dataset.printMeasure,chord:chart.dataset.chordName});
+                    }
+                }
+            }
+            const variants=[...row.querySelectorAll('[data-variant-source-measure],[data-variant-caption]')];
+            if(!variants.length)continue;
+            const main=[...row.querySelectorAll('[data-shared-tab]')].filter(e=>!e.closest('[data-variant-source-measure]'));
+            const strings=main.flatMap(e=>[...e.querySelectorAll('.tab-string-line')].map(ink));
+            const staffBottom=Math.max(...strings.map(r=>r.bottom));
+            const inkBottom=Math.max(...main.map(e=>e.getBoundingClientRect().bottom));
+            const voices=[...row.querySelectorAll('svg[data-vocal-pass]')];
+            const voiceInk=v=>[...v.querySelectorAll(shapes)].filter(e=>e.getAttribute('fill')!=='white').map(ink);
+            const firstTop=Math.min(...voices.filter(v=>v.dataset.vocalPass==='1').flatMap(voiceInk).map(r=>r.top));
+            // The first baseline sits 7 mm below string 6. A projecting stem can require extra clearance.
+            const limit=Math.max(staffBottom+firstVoicePx,inkBottom+.8*96/25.4)+1;
+            const measure=row.querySelector('[data-variant-source-measure]').dataset.variantCanonicalMeasure;
+            const detail={measure,gap_mm:(firstTop-staffBottom)*25.4/96,limit_mm:(limit-staffBottom)*25.4/96};
+            variantRows.push(detail);
+            if(!Number.isFinite(detail.gap_mm)||firstTop>limit)issues.push({kind:'variant_main_tab_vocal_gap',...detail});
+            const voiceBottom=Math.max(...voices.flatMap(voiceInk).map(r=>r.bottom));
+            for(const variant of variants){
+                const b=variant.getBoundingClientRect();
+                if(b.top<voiceBottom || b.bottom>row.getBoundingClientRect().bottom+.5)
+                    issues.push({kind:'variant_vertical_bounds',measure,voiceBottom,top:b.top,bottom:b.bottom});
+            }
+        }
+        return {issues,variantRows,markerChartPairs};
+    }''', FIRST_VOICE_MM*PX_PER_MM)
 
 
 def browser_render(input_html,pdf):
@@ -150,6 +200,13 @@ def browser_render(input_html,pdf):
             }
             return {passed:!problems.length,inline_diagrams_checked:count,diagram_boundary_scope:'actual_row_canvas',cross_measure_diagram_overlap_checked:true,issues:problems};
         }''')
+        geometry=navigation_and_variant_check(page)
+        collisions['variant_rows_checked']=geometry['variantRows']
+        collisions['navigation_chart_pairs_checked']=geometry['markerChartPairs']
+        collisions['issues'].extend(geometry['issues'])
+        from guitar_technique_notation import technique_collisions
+        collisions['issues'].extend(technique_collisions(page))
+        collisions['passed']=not collisions['issues']
         save(pdf.parent/'evidence/text_collision_check.json',collisions)
         assert collisions['passed'],collisions['issues'][:12]
         page.pdf(path=str(pdf),prefer_css_page_size=True,print_background=True,display_header_footer=False,tagged=True)
@@ -210,9 +267,60 @@ def verify_charts(units,rendered_roots):
     return len(rendered)
 
 
+def verify_tab_marks(roots, units, plan, guide):
+    from .chord_guides import NS, shared_visits, tab_attacks, tab_mark
+
+    timeline = plan['actual_measure_timeline']
+    visits = {u['number']: shared_visits(u) for u in units}
+    checked = 0
+    for root in roots:
+        for unit in root.iter(NS+'g'):
+            if unit.get('data-print-measure') is None:
+                continue
+            number = int(unit.attrib['data-print-measure'])
+            lanes = [(unit, number, visits[number])]
+            for branch in unit.findall(NS+'g[@data-variant-source-measure]'):
+                source = int(branch.attrib['data-variant-source-measure'])
+                lanes.append((branch, source, [source]))
+            for lane, measure, occurrences in lanes:
+                for tab in lane.findall(NS+'g[@data-shared-tab="true"]'):
+                    for note in tab_attacks(tab):
+                        expected = tab_mark(note, measure, occurrences, timeline, guide, '×')
+                        glyph = note.find(NS+'text')
+                        actual = glyph.text if glyph is not None else None
+                        if actual != expected:
+                            raise ValueError(f"第{measure}小节音符 {note.attrib['data-note-id']} "
+                                             f"六线谱字形应为 {expected!r}，实印 {actual!r}")
+                        checked += 1
+    return checked
+
+
+def verify_variant_branches(roots, plan):
+    from guitar_repeat_variants import block_variants, variant_address
+    from .notation import NS
+
+    expected = Counter(variant_address(v) for block in plan['blocks'] for v in block_variants(plan, block))
+    visible = Counter()
+    for root in roots:
+        for unit in root.iter(NS+'g'):
+            number = unit.get('data-print-measure')
+            if number is None:
+                continue
+            for branch in unit.findall(NS+'g[@data-variant-source-measure]'):
+                if branch.get('data-variant-canonical-measure') != number:
+                    raise ValueError('变奏六线谱画在了错误的共用小节下方。')
+                visible[int(number),int(branch.attrib['data-variant-source-measure']),
+                        int(branch.attrib['data-variant-pass'])] += 1
+    if visible != expected:
+        raise ValueError('最终版面的变奏六线谱缺失、重复或遍次错误。')
+    return [dict(canonical_measure=canonical, source_measure=source, occurrence=occurrence)
+            for canonical, source, occurrence in sorted(visible)]
+
+
 def verify_strums(roots,project):
     from .notation import NS
-    events={e['id']:e for e in project['arrangements']['guitar'].get('selected_pattern_actions',[]) if e['kind']=='strum'}
+    from guitar_performance_actions import effective_actions
+    events={e['id']:e for e in effective_actions(project['arrangements']['guitar']) if e['kind']=='strum'}
     count=0;notes=[]
     for root in roots:
         for tab in root.iter():
@@ -278,8 +386,18 @@ def main():
     # 直接重印旧复用谱也走与桌面相同的适配，再由轻量排版环境读取共同伴奏。
     plan_path=source/'guitar/repeat_plan.json'
     legacy_plan=json.loads(plan_path.read_bytes()) if plan_path.is_file() else {}
-    if (form and form.get('shared_original_picking')==1 or
-            any(group.get('variant_bars') for group in legacy_plan.get('repeat_groups',[])) or
+    packet=source/'printed_default_packet.json'
+    verified_packet=False
+    if packet.is_file():
+        binding=json.loads(packet.read_bytes())
+        verified_packet=(binding=={'project':sha(source/'project.json'),'route':sha(plan_path),
+                                   'default_pdf':project['printed_default_source']['pdf']})
+        if not verified_packet:raise ValueError('右手候选打印文件与默认谱绑定不符')
+    if not verified_packet and (project.get('right_hand_selection') and (ROOT/'config/approved_guitar_grips.json').is_file() and (source/'selection_acceptance.json').is_file() or
+            form and form.get('shared_original_picking')==1 or
+            (any(group.get('variant_bars') for group in legacy_plan.get('repeat_groups',[]))
+             and not (legacy_plan.get('prepared_harmony_digest') and
+                      legacy_plan['prepared_harmony_digest']==project.get('harmony_v2',{}).get('digest'))) or
             form and not (source/'performance_voice.json').is_file() or
             not form and (source/'manifest.json').is_file()):
         import uuid
@@ -294,6 +412,9 @@ def main():
         from guitar_song_form import source_digest
         if form['source']==source_digest(project):
             from .performance import export
+            from guitar_tab_marks import performance_print_view
+            bars = json.loads((source/'guitar/repeat_plan.json').read_bytes())['actual_measure_timeline']
+            form = performance_print_view(form, bars, project['arrangements']['guitar'])
             report=export(project,form,source,output,requested_paper_width,
                           reference_tempo_caption(project['accepted_vocal_project']))
             print(json.dumps({'pages':report['pages'],'printed_measures':report['printed_measures']}))
@@ -398,11 +519,27 @@ def main():
     for r in roots:actual_actions.update(actions(r))
     assert actual_actions==expected_actions,'扫弦或合拨动作身份发生改变。'
     strum_check=verify_strums(roots,project)
+    from guitar_technique_notation import verify_techniques
+    from guitar_repeat_variants import printed_measure_sources
+    technique_check=verify_techniques(roots,guitar,plan['actual_measure_timeline'],printed_measure_sources(plan))
+    save(evidence/'technique_geometry_check.json',technique_check)
+    if (guitar.get('default_right_hand_plan') or {}).get('version') == 2:
+        from guitar_rhythm_beams import verify_action_rhythm
+        strum_check['rhythm']=verify_action_rhythm(
+            (line.attrib for root in roots for line in root.iter(NS+'line')),
+            plan['actual_measure_timeline'],guitar)
     save(evidence/'strum_geometry_check.json',strum_check)
     actual_markers=Counter((e.get('data-print-marker'),int(e.get('data-first')),int(e.get('data-last'))) for r in roots for e in r.iter() if e.get('data-print-marker'))
     assert actual_markers==Counter((m['kind'],m['first'],m['last']) for m in markers),'最终反复符号缺失或重复。'
     diagram_count=verify_charts(units,roots)
-    save(evidence/'notation_binding_check.json',{'passed':True,'tab_marks':sum(notes.values()),'vocal_glyph_parts':sum(vocals.values()),'rhythm_marks':sum(rhythms.values()),'action_marks':sum(actual_actions.values()),'layout_id':'guitar-accompaniment-v1','layout_approved':True,'inline_diagrams':diagram_count,'strum_arrows_checked':strum_check['arrows'],'explicit_variant_bars':sum(len(u.get('variants',[])) for u in units),'diagram_geometry_and_finger_positions_preserved':True,'navigation_markers_preserved':True,'variant_count':sum(len(u.get('variants',[])) for u in units)})
+    verified_variants=verify_variant_branches(roots,plan)
+    guide=json.loads((evidence/'左手参考图.json').read_bytes())
+    checked_marks=verify_tab_marks(roots,units,plan,guide)
+    expected_attacks=sum(sum(1 for node in root.iter(NS+'g') if node.get('data-note-id')
+                             and node.get('data-continuation')!='true') for root in roots)
+    if checked_marks != expected_attacks:
+        raise ValueError('有六线谱起音不在已核验的小节或变奏分支中。')
+    save(evidence/'notation_binding_check.json',{'passed':True,'tab_marks':sum(notes.values()),'tab_attack_glyphs_checked':checked_marks,'vocal_glyph_parts':sum(vocals.values()),'rhythm_marks':sum(rhythms.values()),'action_marks':sum(actual_actions.values()),'layout_id':'guitar-accompaniment-v1','layout_approved':True,'inline_diagrams':diagram_count,'strum_arrows_checked':strum_check['arrows'],'explicit_variant_bars':sum(len(u.get('variants',[])) for u in units),'diagram_geometry_and_finger_positions_preserved':True,'navigation_markers_preserved':True,'variant_count':sum(len(u.get('variants',[])) for u in units)})
     styles='''@page{size:A4 portrait;margin:0}*{box-sizing:border-box}body{margin:0;font-family:"Microsoft YaHei",sans-serif;color:#111;background:#eee}.sheet{width:210mm;height:297mm;padding:var(--paper-padding);background:#fff;display:flex;flex-direction:column;break-after:page;overflow:hidden}.sheet:last-child{break-after:auto}header{flex:none}header.first{height:72px}h1{font-family:SimSun,"Microsoft YaHei",serif;font-size:27px;line-height:30px;text-align:center;letter-spacing:5px;font-weight:600;margin:0}.artist{text-align:center;font-family:SimSun,serif;font-size:15px;line-height:21px}.meta{font-size:11.5px;line-height:21px;white-space:nowrap}.continued{height:22px;font-size:10px;display:flex;justify-content:space-between;align-items:start;color:#333}.music{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:space-between}.music-row{flex:none;margin:0;padding:0;break-inside:avoid}footer{flex:0 0 16px;height:16px;text-align:center;line-height:16px;font-family:Arial;font-size:11px}@media screen{.sheet{margin:16px auto;box-shadow:0 2px 10px #0002}}@media print{body{background:white}.sheet{margin:0;box-shadow:none}}'''
     styles+=f':root{{--paper-padding:{TOP_MM:g}mm {SIDE_MM:g}mm {BOTTOM_MM:g}mm}}'
     styles=styles.replace('size:A4 portrait' ,f'size:{args.paper_width_mm:g}mm 297mm').replace('width:210mm',f'width:{args.paper_width_mm:g}mm')
@@ -459,12 +596,15 @@ def main():
         assert z.testzip() is None
         for p in image_paths:assert hashlib.sha256(z.read(p.name)).hexdigest()==sha(p)
     for path,value in {**source_hashes,**reference_hashes}.items():assert sha(Path(path))==value,path
-    verification={'checked_at':datetime.now(timezone(timedelta(hours=8))).isoformat(),'passed':True,'source_project':str(original_source/'project.json'),'legacy_notation_upgraded':notation_upgraded,'reference_images':reference_hashes,'pages':len(page_counts),'rows':len(rows),'rows_per_page':list(page_counts),'bars_per_row':[r['bar_count'] for r in layout_rows],
+    verification={'checked_at':datetime.now(timezone(timedelta(hours=8))).isoformat(),'passed':True,'source_project':str(original_source/'project.json'),'performance_project':str(source/'project.json'),'legacy_notation_upgraded':notation_upgraded,'reference_images':reference_hashes,'pages':len(page_counts),'rows':len(rows),'rows_per_page':list(page_counts),'bars_per_row':[r['bar_count'] for r in layout_rows],
         'layout':'行内指型图、上方六线谱、下方演唱简谱及歌词','lyric_font_points':scale*LYRIC_SIZE*.75,'tab_font_points':scale*TAB_SIZE*.75,'chord_grid_width_mm':55*CHART_SCALE*min(row_scales)*25.4/96,'paper':f'{args.paper_width_mm:g}×297毫米','paper_width_mm':args.paper_width_mm,'paper_width_automatically_selected':requested_paper_width is None,'minimum_readable_paper_width_mm':minimum_paper_width,'margin_mm':{'horizontal':5,'vertical':7.5},'dpi':300,
         'printed_measures':len(units),'source_full_measures':len(plan['actual_measure_timeline']),'tab_marks':sum(notes.values()),'vocal_glyph_parts':sum(vocals.values()),'rhythm_marks':sum(rhythms.values()),'source_chinese_glyphs':sum(expected_cjk.values()),'source_lyrics_no_missing':not missing,
         'layout_id':'guitar-accompaniment-v1','layout_approved':True,'inline_diagrams':diagram_count,'explicit_variant_bars':sum(len(u.get('variants',[])) for u in units),'page_diagram_counts':page_diagrams,'unique_grips':len(charts),'meter_changes':[{'source_measure':u['number'],'display_measure':u['display_number'],'meter':u['meter']} for u in units if u['show_meter']],'repeat_markers':markers,'source_hashes':source_hashes,
         'pdf_fonts_embedded':True,'jpg_zip_matches':True,'music_reanalysed':False,'music_rearranged':False,'horizontal_time_layout':'shared_beat_columns_with_local_subdivision_spacing','time_scale_scope':'one_scale_per_row','minimum_onset_spacing_mm':MINIMUM_NOTE_MM,'minimum_bars_per_row':3,'target_minimum_bars_per_row':3,'rows_below_three':[r['row'] for r in layout_rows if r['bar_count']<3],'vocal_spacing':'same_beat_and_subdivision_columns_on_all_staves','pixels_per_quarter_by_row':[r['pixels_per_quarter'] for r in layout_rows],'row_end_whitespace_preserved':planned is None,'row_alignment':('justify_complete_nonfinal_rows' if planned is not None else 'reference_partition'),'midbar_continuations':flow_context.get('midbar_flow',[]),'physical_print_tested':False,'specific_output_approved':False,'needs_visual_review':True,'layout_rows':layout_rows,'output_pdf':pdf.name,'jpg_zip':archive.name}
     verification['left_hand_guide_counts']=guide_counts
+    verification['strums']=strum_check
+    verification['techniques']=technique_check
+    verification['verified_variant_visits']=verified_variants
     save(output/'verification.json',verification)
     index='<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+html.escape(title)+' · 参考弹唱版式</title><style>body{font:16px/1.7 Microsoft YaHei,sans-serif;max-width:1000px;margin:24px auto;padding:0 16px;background:#f0f1f2;color:#203345}a{color:#166b62}img{display:block;width:100%;margin:20px 0;box-shadow:0 2px 8px #0002}</style><h1>'+html.escape(title)+' · 吉他伴奏谱</h1><p>默认吉他弹唱排版：行内指型图在上，六线谱居中，演唱简谱和歌词在下。'+str(len(page_counts))+'页，原音乐与默认右手不变。</p><p><a href="'+pdf.name+'">打开PDF</a>　<a href="'+archive.name+'">下载逐页JPG</a></p>'+''.join('<a href="JPG/'+p.name+'"><img src="JPG/'+p.name+'" alt="第'+str(i)+'页"></a>' for i,p in enumerate(image_paths,1))
     (output/'index.html').write_text(index,encoding='utf-8')

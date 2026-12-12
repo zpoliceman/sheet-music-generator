@@ -1,5 +1,7 @@
 """按听审页实际播放的录音、指型和拨弦落实逐处选择。"""
 from copy import deepcopy
+import hashlib
+import json
 
 from accompaniment_arrange import TUNING
 from guitar_complete_grip_motion import PROTECTED, derive, locked_note_ids
@@ -7,14 +9,19 @@ from guitar_grip_policy import grip_position_path
 from listening_reviews import for_recording
 
 
-def _matches(guitar, review):
-    chord = next((c for c in guitar['readable_harmony'] if c['id'] == review['chord_id']), None)
-    if not chord or chord['name'] != review['sounding_chord']:
-        return False
+def review_binding(review):
+    """Fingerprint the recording-bound decision after checking its original chord and plucks."""
+    return hashlib.sha256(json.dumps(review, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _matches(guitar, review, original_binding=None):
     a, b = review['start_tick'], review['end_tick']
-    if ((chord['start_tick'], chord['end_tick']) != (a,b) or
-            any(abs(chord[k]-review[k]) > .015 for k in ('start_seconds','end_seconds'))):
-        return False
+    if original_binding != review_binding(review):
+        chord = next((c for c in guitar['readable_harmony'] if c['id'] == review['chord_id']), None)
+        if (not chord or chord['name'] != review['sounding_chord']
+                or (chord['start_tick'], chord['end_tick']) != (a, b)
+                or any(abs(chord[k]-review[k]) > .015 for k in ('start_seconds','end_seconds'))):
+            return False
     fields = ('start_tick','end_tick','string','fret','pitch_midi','velocity')
     played = sorted([n[k] for k in fields] for n in guitar['notes']
                     if n['start_tick'] < b and n['end_tick'] > a and n.get('reviewed_pluck_id') != review['key'])
@@ -88,7 +95,9 @@ def verified_reviews(project):
         return []
     table = for_recording(project['shared_analysis']['input_binding']).get('picking_reviews', [])
     records = [r for r in table if r['key'] in keys]
-    if [r['key'] for r in records] != keys or any(not _matches(guitar,r) for r in records):
+    bindings = project.get('harmony_v2', {}).get('picking_review_bindings', {})
+    if [r['key'] for r in records] != keys or any(
+            not _matches(guitar, r, bindings.get(r['key'])) for r in records):
         raise ValueError('听审记录与当前录音、和弦或当时实际听到的弹法不符。')
     expected = [(r['key'],r['extra']) for r in records if r['choice']=='B']
     by_key = {n['reviewed_pluck_id']:n for n in added}

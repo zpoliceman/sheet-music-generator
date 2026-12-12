@@ -4,23 +4,58 @@
 <style>
 :root{color-scheme:light;--ink:#172b2b;--mute:#506564;--line:#d5ded9;--accent:#145b53}
 *{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f7f8f4;font:16px/1.55 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}
-main{max-width:880px;margin:auto;padding:54px 30px 66px}header{border-top:4px solid var(--accent);padding-top:22px}
+main{max-width:960px;margin:auto;padding:54px 30px 66px}header{border-top:4px solid var(--accent);padding-top:22px}
 h1{font:700 clamp(32px,5vw,46px)/1.15 "Songti SC",SimSun,serif;margin:0 0 12px}p{margin:0;color:var(--mute)}
 .tools{margin:28px 0 18px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px}
 label{display:flex;align-items:center;gap:10px;font-weight:600}input{font:inherit;background:#fff;border:1px solid #9cafaa;border-radius:5px;padding:8px 12px;color:var(--ink);width:18em;max-width:100%}
 #count{color:var(--mute);white-space:nowrap;font-size:14px}table{width:100%;border-spacing:0;border-collapse:collapse;table-layout:fixed}
 th{text-align:left;font-size:13px;letter-spacing:.05em;font-weight:500;color:var(--mute);border-bottom:2px solid var(--line);padding:8px 6px}
-th:first-child{width:55%}th:not(:first-child),td:not(:first-child){text-align:center}
+th:first-child{width:40%}th:last-child{width:26%}th:not(:first-child),td:not(:first-child){text-align:center}
 td{padding:12px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
 .song{font-size:17px;font-weight:600;overflow-wrap:anywhere}.artist{display:block;font-size:13px;color:var(--mute);margin-top:2px}
 a{display:inline-block;color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:.2em;padding:4px}
-a:focus-visible,input:focus-visible{outline:3px solid #b06c24;outline-offset:3px}a:hover{color:#082e2c}tr:hover td{background:#eef3ef}
+:is(a,input,button,select):focus-visible{outline:3px solid #b06c24;outline-offset:3px}a:hover{color:#082e2c}tr:hover td{background:#eef3ef}
 #empty{padding:20px 6px}
-@media(max-width:540px){main{padding:24px 12px 46px}.tools{gap:6px;flex-wrap:wrap}input{width:12em}.song{font-size:15px}td{padding:11px 2px}th:first-child{width:48%}a{font-size:14px}}
+button,select{font:inherit;color:var(--accent);background:#fff;border:1px solid #9cafaa;border-radius:6px;padding:4px 8px}
+button{cursor:pointer}button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{cursor:default;opacity:.6}button[data-guitar-audio]{white-space:nowrap}
+body:has(#player:not([hidden])) main{padding-bottom:var(--player-space,240px)}
+#player{position:fixed;inset:auto 0 0;background:#f7faf7;border-top:2px solid var(--accent);box-shadow:0 -6px 24px #172b2b17;z-index:1}
+.player-inner{max-width:960px;margin:auto;padding:10px 24px;font-size:14px;display:grid;gap:8px}
+.player-row,.presets,.volumes{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+#playing-song{flex:1;overflow-wrap:anywhere}#playback-status{color:var(--mute)}
+.timeline{display:grid;grid-template-columns:minmax(60px,1fr) max-content;align-items:center;gap:12px}
+input[type=range]{width:100%;padding:0;accent-color:var(--accent)}
+.volumes label{flex:1;min-width:160px;gap:6px;font-weight:500;white-space:nowrap}
+.volumes input{min-width:30px}
+@media(max-width:540px){main{padding:24px 12px 46px}.tools{gap:6px;flex-wrap:wrap}input{width:12em}.song{font-size:15px}td{padding:11px 2px}th:first-child{width:33%}a{font-size:14px}.player-inner{padding:8px 10px}.volumes label{flex:1 1 44%;min-width:0}}
 </style>
-<main><header><h1>全部乐谱</h1><p><a href="成品乐谱/服务器回传/查阅.html">查看服务器最近传回的乐谱</a></p><p><a href="maintained/20261127_全库逐段验收/查阅.html">查看本轮各首的参考谱、反复走法与对照图</a></p></header>
+<main><header><h1>全部乐谱</h1><p><a href="成品乐谱/服务器回传/查阅.html">查看服务器最近传回的乐谱</a></p></header>
 <div class="tools"><label>找歌 <input type="search" id="search" placeholder="输入歌名或歌手" autocomplete="off"></label><label><input type="checkbox" id="referenceBatch" style="width:auto">只看有参考谱的 6 首</label><span id="count" role="status">共 0 首</span></div>
-<table aria-label="乐谱列表"><thead><tr><th scope="col">歌名与歌手</th><th scope="col">吉他伴奏谱</th><th scope="col">人声简谱</th></tr></thead><tbody></tbody></table><p id="empty" hidden>没有找到这首歌。可以只输入歌名中的一两个字。</p></main>
+<table aria-label="乐谱列表"><thead><tr><th scope="col">歌名与歌手</th><th scope="col">吉他弹唱谱</th><th scope="col">人声简谱</th><th scope="col">试听与 MIDI</th></tr></thead><tbody></tbody></table><p id="empty" hidden>没有找到这首歌。可以只输入歌名中的一两个字。</p></main>
+<section id="player" aria-label="四轨试听" hidden>
+  <div class="player-inner">
+    <div class="player-row">
+      <button id="play" type="button" disabled>播放</button><strong id="playing-song"></strong>
+      <label>速度 <select id="speed"><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option></select></label>
+      <a id="player-midi" download>下载 MIDI</a><button id="close-player" type="button">收起</button>
+    </div>
+    <div class="timeline"><input id="position" type="range" min="0" max="0" step=".001" value="0" aria-label="播放进度" disabled><output id="playback-time">0:00 / 0:00</output></div>
+    <div class="presets" aria-label="试听预设">
+      <button type="button" data-preset="guitar">纯吉他谱</button><button type="button" data-preset="guitar,vocals">吉他+单人声</button>
+      <button type="button" data-preset="guitar,acc">吉他+原伴奏</button><button type="button" data-preset="mix">原唱</button>
+      <button type="button" data-preset="vocals">单人声</button><button type="button" data-preset="acc">单原曲伴奏</button>
+    </div>
+    <div class="volumes">
+      <label>吉他谱 <input type="range" data-volume="guitar" min="0" max="1" step=".01" value="1"></label>
+      <label>原曲伴奏 <input type="range" data-volume="acc" min="0" max="1" step=".01" value="0"></label>
+      <label>原唱 <input type="range" data-volume="mix" min="0" max="1" step=".01" value="0"></label>
+      <label>单人声 <input type="range" data-volume="vocals" min="0" max="1" step=".01" value="0"></label>
+    </div>
+    <p id="playback-status" role="status" hidden></p>
+    <div id="audio-tracks" hidden></div>
+  </div>
+</section>
 <script>
 const songs = Array.from(document.querySelectorAll('tbody tr'));
 
@@ -28,9 +63,8 @@ function openLatestScores() {
   const requested = new URLSearchParams(location.search);
   for (const row of songs) {
     const key = row.dataset.scoreKey;
-    const links = row.querySelectorAll('td a');
-    for (const [i, link] of links.entries()) {
-      const part = i === 0 ? 'guitar' : 'vocal';
+    for (const link of row.querySelectorAll('a[data-part]')) {
+      const part = link.dataset.part;
       if (requested.get('song') === key && requested.get('part') === part) {
         location.replace(link.href);
         return;
@@ -58,4 +92,342 @@ function filterSongs() {
 }
 search.addEventListener('input', filterSongs);
 document.querySelector('#referenceBatch').addEventListener('change', filterSongs);
+
+const player = document.querySelector('#player');
+const trackBox = document.querySelector('#audio-tracks');
+const play = document.querySelector('#play');
+const position = document.querySelector('#position');
+const speed = document.querySelector('#speed');
+const playbackTime = document.querySelector('#playback-time');
+const playbackStatus = document.querySelector('#playback-status');
+const sliders = Array.from(player.querySelectorAll('[data-volume]'));
+const presets = Array.from(player.querySelectorAll('[data-preset]'));
+const trackNames = {guitar:'吉他谱', acc:'原曲伴奏', mix:'原唱', vocals:'单人声'};
+let selection = null;
+let requestId = 0;
+let seeking = null;
+let operation = null;
+
+new ResizeObserver(() => {
+  document.body.style.setProperty('--player-space', (player.offsetHeight + 28) + 'px');
+}).observe(player);
+
+function status(message) {
+  playbackStatus.textContent = message;
+  playbackStatus.hidden = !message;
+}
+
+function nextRequest() {
+  operation?.controller.abort();
+  operation = {id:++requestId, controller:new AbortController()};
+  return operation;
+}
+
+function isCurrent(group, request) {
+  return selection === group && request.id === requestId && !request.controller.signal.aborted && !group.failed;
+}
+
+function masterTrack(group) {
+  return Object.values(group.tracks).find(audio => audio.volume > 0) ?? group.tracks.guitar;
+}
+
+function pause(group) {
+  operation?.controller.abort();
+  requestId++;
+  group.playing = false;
+  group.running = false;
+  clearInterval(group.poll);
+  cancelAnimationFrame(group.frame);
+  for (const audio of Object.values(group.tracks)) audio.pause();
+  play.textContent = '播放';
+}
+
+function fail(group, track, message) {
+  if (group !== selection || group.failed) return;
+  pause(group);
+  group.failed = true;
+  play.disabled = position.disabled = true;
+  status(trackNames[track] + '无法试听。' + message);
+}
+
+function updateMix() {
+  const group = selection;
+  const previousMaster = group && masterTrack(group);
+  const opened = [];
+  for (const slider of sliders) {
+    const audio = group?.tracks[slider.dataset.volume];
+    if (audio) {
+      const volume = Number(slider.value);
+      if (audio.volume === 0 && volume > 0) opened.push(audio);
+      audio.volume = volume;
+      audio.muted = audio.volume === 0;
+    }
+  }
+  for (const preset of presets) {
+    const enabled = preset.dataset.preset.split(',');
+    const matches = sliders.every(s => (Number(s.value) > 0) === enabled.includes(s.dataset.volume));
+    preset.setAttribute('aria-pressed', String(matches));
+  }
+  if (!group?.running) return;
+  const master = masterTrack(group);
+  if (master !== previousMaster) {
+    resetDrift(group);
+    if (master.ended) {
+      finish(group, master);
+      return;
+    }
+  }
+  for (const audio of opened) {
+    if (audio !== master && Math.abs(audio.currentTime - master.currentTime) > .060) {
+      hardAlign(group, audio, master);
+    }
+  }
+}
+
+function timeLabel(seconds) {
+  const whole = Math.floor(seconds);
+  return Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
+}
+
+function showPosition(group, value) {
+  position.value = value;
+  playbackTime.textContent = timeLabel(value) + ' / ' + timeLabel(masterTrack(group).duration);
+}
+
+function drawProgress(group, request) {
+  if (!isCurrent(group, request) || !group.running) return;
+  showPosition(group, masterTrack(group).currentTime);
+  group.frame = requestAnimationFrame(() => drawProgress(group, request));
+}
+
+function setRate(audio, rate) {
+  if (audio.playbackRate !== rate) audio.playbackRate = rate;
+}
+
+function resetDrift(group) {
+  const base = Number(speed.value);
+  for (const [audio, state] of group.drift) {
+    state.direction = state.samples = state.adjustment = 0;
+    setRate(audio, base);
+  }
+}
+
+function hardAlign(group, audio, master) {
+  const state = group.drift.get(audio);
+  const now = performance.now();
+  if (audio === master || master.seeking || audio.seeking || audio.ended || now - state.lastSeek < 2500) return;
+  state.lastSeek = now;
+  state.direction = state.samples = state.adjustment = 0;
+  setRate(audio, Number(speed.value));
+  audio.currentTime = Math.min(master.currentTime, audio.duration);
+}
+
+function inspectDrift(group, request) {
+  if (!isCurrent(group, request) || !group.running) return;
+  const master = masterTrack(group);
+  if (master.seeking || master.paused) return;
+  const base = Number(speed.value);
+  for (const [audio, state] of group.drift) {
+    if (audio === master || audio.seeking || audio.ended || audio.paused) {
+      state.direction = state.samples = 0;
+      continue;
+    }
+    const delta = audio.currentTime - master.currentTime;
+    const distance = Math.abs(delta);
+    const direction = Math.sign(delta);
+    if (state.adjustment && (distance <= .015 || direction !== state.adjustment)) {
+      state.adjustment = 0;
+      setRate(audio, base);
+    }
+    if (distance > .120) {
+      state.direction = state.samples = 0;
+      hardAlign(group, audio, master);
+    } else if (distance <= .045 || state.adjustment) {
+      state.direction = state.samples = 0;
+    } else {
+      state.samples = state.direction === direction ? state.samples + 1 : 1;
+      state.direction = direction;
+      if (state.samples >= 2) {
+        state.adjustment = direction;
+        setRate(audio, base * (direction > 0 ? .985 : 1.015));
+      }
+    }
+  }
+}
+
+function waitForTrack(group, key, event, ready, request, message) {
+  const audio = group.tracks[key];
+  const signal = request.controller.signal;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finishWait(Object.assign(new Error(message), {key})), 15000);
+    function finishWait(error) {
+      clearTimeout(timer);
+      audio.removeEventListener(event, check);
+      audio.removeEventListener('error', errorEvent);
+      signal.removeEventListener('abort', cancelled);
+      if (error) reject(error);
+      else resolve();
+    }
+    function cancelled() { finishWait(new DOMException('已取消', 'AbortError')); }
+    function errorEvent() { finishWait(Object.assign(new Error('请检查回传目录中的音频文件。'), {key})); }
+    function check() {
+      if (!isCurrent(group, request)) cancelled();
+      else if (audio.error) errorEvent();
+      else if (ready(audio)) finishWait();
+    }
+    audio.addEventListener(event, check);
+    audio.addEventListener('error', errorEvent);
+    signal.addEventListener('abort', cancelled);
+    check();
+  });
+}
+
+async function alignTracks(group, target, request) {
+  const tracks = Object.entries(group.tracks);
+  for (const [, audio] of tracks) {
+    const at = Math.min(target, audio.duration);
+    if (Math.abs(audio.currentTime - at) > .001) audio.currentTime = at;
+  }
+  await Promise.all(tracks.map(([key]) => waitForTrack(
+    group, key, 'seeked', audio => !audio.seeking, request, '等待音频定位超时，请重新点击试听。')));
+  await waitForPlaybackData(group, request);
+}
+
+function waitForPlaybackData(group, request) {
+  return Promise.all(Object.keys(group.tracks).map(key => waitForTrack(
+    group, key, 'canplaythrough', audio => audio.readyState >= 4, request,
+    '等待音频加载超时，请重新点击试听。')));
+}
+
+function finish(group, audio) {
+  pause(group);
+  showPosition(group, audio.duration);
+}
+
+async function start(group) {
+  const request = nextRequest();
+  const master = masterTrack(group);
+  const target = group.target ?? (master.ended ? 0 : master.currentTime);
+  group.playing = true;
+  play.textContent = '暂停';
+  status('');
+  resetDrift(group);
+  try {
+    await alignTracks(group, target, request);
+  } catch (error) {
+    if (isCurrent(group, request)) fail(group, error.key ?? master.dataset.track, error.message);
+    return;
+  }
+  if (!isCurrent(group, request)) return;
+  group.target = null;
+  const results = await Promise.allSettled(Object.values(group.tracks).map(audio => audio.play()));
+  if (!isCurrent(group, request)) return;
+  const failed = results.findIndex(result => result.status === 'rejected');
+  if (failed >= 0) {
+    fail(group, Object.keys(group.tracks)[failed], '请重新点击该曲目的试听。');
+    return;
+  }
+  group.running = true;
+  group.poll = setInterval(() => inspectDrift(group, request), 500);
+  drawProgress(group, request);
+}
+
+async function choose(button) {
+  if (selection) {
+    pause(selection);
+    for (const audio of Object.values(selection.tracks)) {
+      audio.removeAttribute('src');
+      audio.load();
+    }
+  }
+  const request = nextRequest();
+  const group = {tracks:{}, playing:false, running:false, failed:false, target:null, drift:new Map()};
+  selection = group;
+  seeking = null;
+  trackBox.replaceChildren();
+  player.hidden = false;
+  document.querySelector('#playing-song').textContent = button.closest('tr').dataset.scoreKey;
+  document.querySelector('#player-midi').href = button.dataset.midi;
+  play.disabled = position.disabled = true;
+  position.value = 0;
+  playbackTime.textContent = '0:00 / 0:00';
+  status('正在加载四轨音频…');
+  for (const key of Object.keys(trackNames)) {
+    const audio = document.createElement('audio');
+    audio.dataset.track = key;
+    audio.preload = 'auto';
+    audio.addEventListener('error', () => fail(group, key, '请检查回传目录中的音频文件。'));
+    audio.addEventListener('ended', () => {
+      if (selection === group && group.playing && audio === masterTrack(group) && audio.ended) finish(group, audio);
+    });
+    group.tracks[key] = audio;
+    group.drift.set(audio, {direction:0, samples:0, adjustment:0, lastSeek:-Infinity});
+    trackBox.append(audio);
+    audio.src = button.dataset[key + 'Audio'];
+  }
+  updateMix();
+  try {
+    await waitForPlaybackData(group, request);
+  } catch (error) {
+    if (isCurrent(group, request)) fail(group, error.key ?? 'guitar', error.message);
+    return;
+  }
+  if (!isCurrent(group, request)) return;
+  const duration = group.tracks.guitar.duration;
+  const mismatch = Object.entries(group.tracks).find(([, entry]) =>
+    !Number.isFinite(entry.duration) || Math.abs(entry.duration - duration) > .02);
+  if (mismatch) {
+    fail(group, mismatch[0], '音轨时长与吉他谱不同。');
+    return;
+  }
+  position.max = duration;
+  showPosition(group, 0);
+  play.disabled = position.disabled = false;
+  start(group);
+}
+
+for (const button of document.querySelectorAll('button[data-guitar-audio]')) {
+  button.addEventListener('click', () => choose(button));
+}
+for (const preset of presets) preset.addEventListener('click', () => {
+  const enabled = preset.dataset.preset.split(',');
+  for (const slider of sliders) slider.value = enabled.includes(slider.dataset.volume) ? (Number(slider.value) || 1) : 0;
+  updateMix();
+});
+for (const slider of sliders) slider.addEventListener('input', updateMix);
+updateMix();
+play.addEventListener('click', () => selection.playing ? pause(selection) : start(selection));
+speed.addEventListener('change', () => {
+  if (selection) resetDrift(selection);
+});
+position.addEventListener('input', () => {
+  if (!seeking) {
+    seeking = {group:selection, resume:selection.playing};
+    pause(selection);
+  }
+  selection.target = Number(position.value);
+  showPosition(selection, selection.target);
+});
+position.addEventListener('change', async () => {
+  const move = seeking;
+  seeking = null;
+  if (!move || selection !== move.group || selection.failed) return;
+  const group = move.group;
+  if (move.resume) {
+    start(group);
+    return;
+  }
+  const request = nextRequest();
+  try {
+    await alignTracks(group, group.target, request);
+    if (isCurrent(group, request)) group.target = null;
+  } catch (error) {
+    if (isCurrent(group, request)) fail(group, error.key ?? masterTrack(group).dataset.track, error.message);
+  }
+});
+document.querySelector('#close-player').addEventListener('click', () => {
+  pause(selection);
+  seeking = null;
+  player.hidden = true;
+});
 </script></html>

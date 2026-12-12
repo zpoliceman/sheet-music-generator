@@ -1,19 +1,26 @@
 (() => {
-  const mode=document.getElementById('print-source-mode');let contextKey='',lastVersion=null;
-  const request=async(path,body)=>{const response=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Editor-Token':window.EDITOR_TOKEN}:{},body:body?JSON.stringify(body):undefined});const data=await response.json();if(!response.ok)throw new Error(data.error||'导出请求未完成');return data;};
-  const getSource=()=>{
-    const c=window.guitarPrintContext?.();if(!c?.project_id)return null;
-    if(c.saving)return {error:'整曲正在保存，完成后即可下载。'};
-    if(mode.value==='saved')return !c.version?{error:'请先保存并生成整曲。'}:c.needs_save?{error:'当前调整尚未保存，请先点击“保存并生成整曲”。'}:{project_id:c.project_id,version:c.version,revision:c.revision};
-    return {project_id:c.project_id};
-  };
-  const downloads=new window.ScoreDownloads(document.getElementById('right-score-downloads'),{request,getSource});
+  const buttons=[...document.querySelectorAll('#export-actions button')];
+  const status=document.getElementById('export-status'), links=document.getElementById('export-links');
+  let busy=false, lastProject;
   function sync(){
-    const c=window.guitarPrintContext?.();mode.options[1].disabled=!c?.version;
-    if(c?.version&&c.version!==lastVersion)mode.value='saved';
-    if(!c?.version)mode.value='original';lastVersion=c?.version||null;
-    // 局部预览是否有变化，不会改变默认原谱；按实际导出来源决定是否取消下载。
-    const key=JSON.stringify(getSource());if(key!==contextKey){contextKey=key;downloads.reset();}else downloads.sync();
+    const state=window.guitarPrintContext?.();
+    for(const button of buttons)button.disabled=busy||!state?.ready;
+    if(lastProject!==state?.project){lastProject=state?.project;status.textContent='';links.replaceChildren();}
   }
-  window.addEventListener('guitar-print-context',sync);mode.addEventListener('change',()=>{contextKey=JSON.stringify(getSource());downloads.reset();});sync();
+  for(const button of buttons)button.onclick=async()=>{
+    busy=true;sync();links.replaceChildren();
+    try{
+      const result=await window.saveRightHandScore(button.dataset.format,message=>{status.textContent=message;});
+      status.textContent='已保存（'+result.pages+' 页）';
+      for(const [kind,path] of Object.entries(result.paths)){
+        const line=document.createElement('p');line.textContent=path+'　';
+        const link=document.createElement('a');link.target='_blank';link.rel='noopener';
+        link.textContent=kind==='pdf'?'打开 PDF':'查看第 1 页';
+        link.href=kind==='pdf'?result.job.downloads.pdf+'?view=1':result.job.images[0];
+        line.append(link);links.append(line);
+      }
+    }catch(e){status.textContent='保存失败：'+e.message;}
+    finally{busy=false;sync();}
+  };
+  window.addEventListener('guitar-print-context',sync);sync();
 })();

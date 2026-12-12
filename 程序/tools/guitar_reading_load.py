@@ -14,9 +14,14 @@ def page_metrics(path):
         if not match: raise ValueError('实际阅读行缺少完整SVG')
         roots.append(ET.fromstring(match.group(1)))
     if not roots: raise ValueError('实际阅读页没有谱行')
+    ns='{http://www.w3.org/2000/svg}'
+    arrows=sum(1 for s in roots for g in s.iter(ns+'g') if g.get('data-action-kind')=='strum'
+               and g.find(ns+"line[@class='strum-shaft']") is not None
+               and g.find(ns+"polyline[@class='strum-head']") is not None)
     return {'rows':len(roots),'native_area':sum(float(s.get('width'))*float(s.get('height')) for s in roots),
         'native_height_sum':sum(float(s.get('height')) for s in roots),
-        'tab_attacks':sum(bool(n.get('data-string')) for s in roots for n in s.iter())}
+        'tab_attacks':sum(bool(n.get('data-string')) for s in roots for n in s.iter()
+                          if n.get('data-technique-id') is None)+arrows}
 
 
 def assess_printed_reading_load(folder, plan):

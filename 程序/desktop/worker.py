@@ -23,6 +23,7 @@ WORKSPACE = ROOT.parent
 TASKS = WORKSPACE / '可编辑工程'
 from song_files import song_name, publish_song_files
 from score_versions import register as register_score_version
+from returned_catalogue import ROLE_SUFFIXES
 from recycle_generated import recycle
 STATE = ROOT / 'test_outputs/desktop'
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
@@ -612,7 +613,10 @@ def export(op, path, project=None):
     layout_only = op.request.get('layout_only')
     if layout_only is None:
         layout_only = (project.parent/'guitar/repeat_plan.json').is_file() or bool(read(project).get('guitar_performance_edition'))
-    op.command([WEB_PYTHON, '-B', '-X', 'utf8', ROOT / 'desktop/print_score.py', '--source', project, '--output', scratch / 'files', *(['--layout-only'] if layout_only else []), *(['--saved-layout', Path(op.request['saved_layout'])] if op.request.get('saved_layout') else [])], log)
+    op.command([WEB_PYTHON, '-B', '-X', 'utf8', ROOT / 'desktop/print_score.py', '--source', project,
+                *(['--skip-audio'] if kind == 'jpg' else []), '--output', scratch / 'files',
+                *(['--layout-only'] if layout_only else []),
+                *(['--saved-layout', Path(op.request['saved_layout'])] if op.request.get('saved_layout') else [])], log)
     verified = read(scratch / 'files/desktop_export.json')
     if not verified.get('passed'):
         raise ValueError('导出文件检查未通过，请查看：' + str(log))
@@ -620,35 +624,48 @@ def export(op, path, project=None):
     target = destination / (title + '_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + uuid.uuid4().hex[:4])
     # Publish the folder only after every requested file has been copied and read back.
     # Creating the temporary folder on the destination volume allows a single rename.
+    roles = {}
     with tempfile.TemporaryDirectory(prefix='.弦页导出-', dir=destination) as work:
         stage = Path(work) / '曲谱'
         stage.mkdir()
         for item in verified['files']:
-            if kind != 'both' and item['kind'] != kind:
+            if (kind == 'jpg' and item['kind'] != 'jpg') or (kind == 'pdf' and item['kind'] == 'jpg'):
                 continue
             relative = Path(item['path'])
+            if relative.is_absolute() or '..' in relative.parts:
+                raise ValueError('导出文件路径无效：' + str(relative))
             source = scratch / 'files' / relative
             output = stage / relative
             output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, output)
             if sha(output) != item['sha256']:
                 raise ValueError('保存文件校验失败：' + str(relative))
+            if role := item.get('role'):
+                if role in roles or role not in ROLE_SUFFIXES:
+                    raise ValueError('导出的成品角色重复或未知：' + role)
+                roles[role] = target / relative
+        if kind != 'jpg' and roles and roles.keys() != ROLE_SUFFIXES.keys():
+            raise ValueError('正式导出缺少七件套成品。')
         from listening_clock_queue import pending
         reviewed_project = read(project)
-        clock_questions = pending(reviewed_project['accepted_vocal_project'],
-                                  release_evidence=reviewed_project['shared_analysis'].get('source_coverage_evidence'))
-        op.result['clock_review_ranges'] = clock_questions['range_count']
+        vocal = reviewed_project.get('accepted_vocal_project')
+        clock_questions = None
+        if vocal and vocal.get('timing'):
+            shared = reviewed_project.get('shared_analysis') or {}
+            clock_questions = pending(vocal, release_evidence=shared.get('source_coverage_evidence'))
+        op.result['clock_review_ranges'] = clock_questions['range_count'] if clock_questions else 0
         write(stage / '曲谱信息.json', {'title': task['title'], 'source_project': str(project), 'task_path': str(path), 'format': kind, 'created': datetime.now().isoformat(), 'music_review': task.get('music_review'), 'clock_listening': clock_questions})
         stage.rename(target)
-    task['last_export'] = str(target)
-    write(path, task)
-    op.result.update(export_folder=str(target), project_path=str(project), task_path=str(path), title=task['title'])
-    pdfs = [(target / f['path'], verified['guitar' if '吉他' in Path(f['path']).name else 'vocal']['pages'])
+    pdfs = [(target / f['path'], verified['guitar' if f.get('role') == 'guitar_pdf'
+             or (not f.get('role') and '吉他' in Path(f['path']).name) else 'vocal']['pages'])
             for f in verified['files'] if f['kind'] == 'pdf' and kind != 'jpg']
     if pdfs and sys.platform.startswith('linux'):
         from pdf_delivery import publish
         song = song_name(local_path(task['inputs']['audio']), WORKSPACE)
-        publish(WORKSPACE, song, target, [file for file, pages in pdfs], page_counts=dict(pdfs))
+        publish(WORKSPACE, song, target, roles, page_counts=dict(pdfs))
+    task['last_export'] = str(target)
+    write(path, task)
+    op.result.update(export_folder=str(target), project_path=str(project), task_path=str(path), title=task['title'])
     remember_version(op, task, project, target, pdfs, kind)
     if scratch.resolve() == scratch and scratch.parent == ROOT/'HTML/runtime/desktop_exports':
         try:

@@ -37,7 +37,7 @@ class BarHarmony:
             # acquire an extra change just because two colour names reduce alike.
             if len(raw) == 1 or (sustained and (len(raw) == 2 or (len(raw) == 3 and cadence))):
                 full = end-start == bar['meter'][0]*beat and not bar.get('pickup')
-                if not full or bar['meter'][0] not in (3,4):
+                if not full or bar['meter'][0] not in (3,4) or not hasattr(policy, 'select'):
                     continue
                 projected = []
                 for i,(a,b,row) in enumerate(evidence):

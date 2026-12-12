@@ -1,0 +1,4310 @@
+{
+  "格式版本": 2,
+  "标准调弦_六到一弦": [
+    "E",
+    "A",
+    "D",
+    "G",
+    "B",
+    "E"
+  ],
+  "品位说明": "frets_6_to_1 从六弦到一弦，−1 为闷弦，0 为空弦",
+  "和弦及转位数": 114,
+  "指型数": 132,
+  "指型": [
+    {
+      "root_pc": 0,
+      "quality": "",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        2,
+        0,
+        1,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.fender.com/articles/chords/learn-how-to-play-c-guitar-chord"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0001",
+      "和弦名": "C",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 1,
+        "4": 2,
+        "5": 3
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 0,
+      "quality": "",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        3,
+        2,
+        0,
+        1,
+        0
+      ],
+      "source_urls": [
+        "https://www.fender.com/articles/chords/learn-how-to-play-c-guitar-chord"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0002",
+      "和弦名": "C/E",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "2": 1,
+        "4": 2,
+        "5": 3
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 0,
+      "quality": "",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        3,
+        2,
+        0,
+        1,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0003",
+      "和弦名": "C/G",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "2": 1,
+        "4": 2,
+        "5": 4,
+        "6": 3
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 0,
+      "quality": "7",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        2,
+        3,
+        1,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0004",
+      "和弦名": "C7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 1,
+        "3": 4,
+        "4": 2,
+        "5": 3
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 0,
+      "quality": "add9",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        2,
+        0,
+        3,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0005",
+      "和弦名": "Cadd9",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 3,
+        "4": 1,
+        "5": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 0,
+      "quality": "maj7",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        2,
+        0,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0007",
+      "和弦名": "Cmaj7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "4": 1,
+        "5": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 0,
+      "quality": "sus2",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        0,
+        0,
+        1,
+        -1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0008",
+      "和弦名": "Csus2",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 1,
+        "5": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 0,
+      "quality": "sus2",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        0,
+        0,
+        1,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0009",
+      "和弦名": "Csus2",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 3,
+        "2": 1,
+        "5": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 2,
+      "quality": "",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        2,
+        3,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0010",
+      "和弦名": "D",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 1
+      },
+      "横按": [
+        1,
+        3,
+        2
+      ]
+    },
+    {
+      "root_pc": 2,
+      "quality": "",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        -1,
+        0,
+        2,
+        3,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0011",
+      "和弦名": "D/F♯",
+      "审查用途": "中间隔弦，逐弦拨奏备选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 3,
+        "3": 1,
+        "6": 2
+      },
+      "横按": [
+        1,
+        3,
+        2
+      ]
+    },
+    {
+      "root_pc": 2,
+      "quality": "7",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        2,
+        1,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 3,
+      "id": "common_grip_0012",
+      "和弦名": "D7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 3,
+        "2": 1,
+        "3": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 2,
+      "quality": "m",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        2,
+        3,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0013",
+      "和弦名": "Dm",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 3,
+        "3": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 2,
+      "quality": "m7",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        2,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 2,
+      "id": "common_grip_0014",
+      "和弦名": "Dm7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 2
+      },
+      "横按": [
+        1,
+        2,
+        1
+      ]
+    },
+    {
+      "root_pc": 2,
+      "quality": "sus4",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        2,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0016",
+      "和弦名": "Dsus4",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 3,
+        "2": 2,
+        "3": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 4,
+      "quality": "",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        2,
+        1,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 3,
+      "id": "common_grip_0017",
+      "和弦名": "E",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "3": 1,
+        "4": 3,
+        "5": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 4,
+      "quality": "7",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        0,
+        1,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 2,
+      "id": "common_grip_0018",
+      "和弦名": "E7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "3": 1,
+        "5": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 4,
+      "quality": "m",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        2,
+        0,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 1,
+      "id": "common_grip_0019",
+      "和弦名": "Em",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "4": 1,
+        "5": 1
+      },
+      "横按": [
+        4,
+        5,
+        2
+      ]
+    },
+    {
+      "root_pc": 4,
+      "quality": "m7",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 1,
+      "id": "common_grip_0020",
+      "和弦名": "Em7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "5": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 4,
+      "quality": "m7",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        2,
+        0,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0021",
+      "和弦名": "Em7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 3,
+        "2": 2,
+        "4": 1,
+        "5": 1
+      },
+      "横按": [
+        4,
+        5,
+        2
+      ]
+    },
+    {
+      "root_pc": 4,
+      "quality": "sus4",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        2,
+        2,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 1,
+      "id": "common_grip_0022",
+      "和弦名": "Esus4",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "3": 1,
+        "4": 1,
+        "5": 1
+      },
+      "横按": [
+        3,
+        5,
+        2
+      ]
+    },
+    {
+      "root_pc": 5,
+      "quality": "maj7",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        3,
+        2,
+        1,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0023",
+      "和弦名": "Fmaj7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 1,
+        "3": 2,
+        "4": 3
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 5,
+      "quality": "maj7",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        3,
+        2,
+        1,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0024",
+      "和弦名": "Fmaj7/C",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "2": 1,
+        "3": 2,
+        "4": 4,
+        "5": 3
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        0,
+        0,
+        0,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0025",
+      "和弦名": "G/B",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 2,
+        "5": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        0,
+        0,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0026",
+      "和弦名": "G/B",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 3,
+        "2": 2,
+        "5": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        2,
+        0,
+        0,
+        0,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0027",
+      "和弦名": "G",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 3,
+        "5": 1,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        2,
+        0,
+        0,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0028",
+      "和弦名": "G",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 4,
+        "2": 3,
+        "5": 1,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "7",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        2,
+        0,
+        0,
+        0,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0029",
+      "和弦名": "G7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "5": 2,
+        "6": 3
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "add9",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        -1,
+        0,
+        2,
+        0,
+        3
+      ],
+      "source_urls": [
+        "https://www.justinguitar.com/chords/g-add9"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0030",
+      "和弦名": "Gadd9",
+      "审查用途": "中间隔弦，逐弦拨奏备选",
+      "建议手指_按弦号": {
+        "1": 3,
+        "3": 1,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 9,
+      "quality": "",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        2,
+        2,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 1,
+      "id": "common_grip_0031",
+      "和弦名": "A",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 1,
+        "3": 1,
+        "4": 1
+      },
+      "横按": [
+        2,
+        4,
+        2
+      ]
+    },
+    {
+      "root_pc": 9,
+      "quality": "7",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        0,
+        2,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 2,
+      "id": "common_grip_0032",
+      "和弦名": "A7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 2,
+        "4": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 9,
+      "quality": "7sus4",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        0,
+        3,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0033",
+      "和弦名": "A7sus4",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 2,
+        "4": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 9,
+      "quality": "m",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        2,
+        1,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords/amin"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 3,
+      "id": "common_grip_0034",
+      "和弦名": "Am",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 1,
+        "3": 3,
+        "4": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 9,
+      "quality": "m7",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        0,
+        1,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 2,
+      "id": "common_grip_0035",
+      "和弦名": "Am7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 1,
+        "4": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 9,
+      "quality": "m7",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        0,
+        2,
+        0,
+        1,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0036",
+      "和弦名": "Am7/G",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "2": 1,
+        "4": 2,
+        "6": 3
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 9,
+      "quality": "sus2",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        2,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 1,
+      "id": "common_grip_0037",
+      "和弦名": "Asus2",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "3": 1,
+        "4": 1
+      },
+      "横按": [
+        3,
+        4,
+        2
+      ]
+    },
+    {
+      "root_pc": 9,
+      "quality": "sus4",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        2,
+        3,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db",
+        "https://www.justinguitar.com/chords"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0038",
+      "和弦名": "Asus4",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 2,
+        "3": 1,
+        "4": 1
+      },
+      "横按": [
+        3,
+        4,
+        2
+      ]
+    },
+    {
+      "root_pc": 11,
+      "quality": "7",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        1,
+        2,
+        0,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "essential_open",
+      "priority": 0,
+      "max_fret": 2,
+      "finger_count": 4,
+      "id": "common_grip_0039",
+      "和弦名": "B7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 4,
+        "3": 3,
+        "4": 1,
+        "5": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 5,
+      "quality": "",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        3,
+        2,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 1,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0040",
+      "和弦名": "F",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 2,
+        "4": 3
+      },
+      "横按": [
+        1,
+        2,
+        1
+      ]
+    },
+    {
+      "root_pc": 5,
+      "quality": "",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        1,
+        3,
+        3,
+        2,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 1,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0041",
+      "和弦名": "F",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 2,
+        "4": 4,
+        "5": 3,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        1
+      ]
+    },
+    {
+      "root_pc": 11,
+      "quality": "",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        4,
+        4,
+        4,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 1,
+      "max_fret": 4,
+      "finger_count": 4,
+      "id": "common_grip_0042",
+      "和弦名": "B",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 4,
+        "3": 3,
+        "4": 2,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        2
+      ]
+    },
+    {
+      "root_pc": 11,
+      "quality": "m",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        4,
+        4,
+        3,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 1,
+      "max_fret": 4,
+      "finger_count": 4,
+      "id": "common_grip_0043",
+      "和弦名": "Bm",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 4,
+        "4": 3,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        2
+      ]
+    },
+    {
+      "root_pc": 11,
+      "quality": "m7",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        4,
+        2,
+        3,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 1,
+      "max_fret": 4,
+      "finger_count": 3,
+      "id": "common_grip_0044",
+      "和弦名": "Bm7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 1,
+        "4": 3,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        2
+      ]
+    },
+    {
+      "root_pc": 0,
+      "quality": "madd9",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        1,
+        0,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0049",
+      "和弦名": "Cmadd9",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "1": 4,
+        "2": 3,
+        "4": 1,
+        "5": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 0,
+      "quality": "maj7",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        3,
+        2,
+        0,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0050",
+      "和弦名": "Cmaj7/G",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "4": 1,
+        "5": 3,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 0,
+      "quality": "maj9",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        0,
+        0,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 1,
+      "id": "common_grip_0051",
+      "和弦名": "Cmaj9",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "5": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 0,
+      "quality": "sus2",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        0,
+        0,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0052",
+      "和弦名": "Csus2",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "5": 2
+      },
+      "横按": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "root_pc": 0,
+      "quality": "sus4",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        3,
+        0,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0053",
+      "和弦名": "Csus4",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "4": 3,
+        "5": 2
+      },
+      "横按": [
+        1,
+        2,
+        1
+      ]
+    },
+    {
+      "root_pc": 2,
+      "quality": "7sus4",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        2,
+        1,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0055",
+      "和弦名": "D7sus4",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 3,
+        "2": 1,
+        "3": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 2,
+      "quality": "aug",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        3,
+        3,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0056",
+      "和弦名": "Daug",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 3,
+        "3": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 2,
+      "quality": "dim",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        1,
+        -1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 1,
+      "finger_count": 1,
+      "id": "common_grip_0057",
+      "和弦名": "Ddim",
+      "审查用途": "中间隔弦，逐弦拨奏备选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "3": 1
+      },
+      "横按": [
+        1,
+        3,
+        1
+      ]
+    },
+    {
+      "root_pc": 2,
+      "quality": "dim7",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        1,
+        0,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 1,
+      "finger_count": 2,
+      "id": "common_grip_0058",
+      "和弦名": "Ddim7",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "1": 2,
+        "3": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 2,
+      "quality": "m9",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        1,
+        0,
+        0,
+        2,
+        1,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 3,
+      "id": "common_grip_0061",
+      "和弦名": "Dm9/F",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "2": 2,
+        "3": 3,
+        "6": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 2,
+      "quality": "maj7",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        2,
+        2,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 1,
+      "id": "common_grip_0062",
+      "和弦名": "Dmaj7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1
+      },
+      "横按": [
+        1,
+        3,
+        2
+      ]
+    },
+    {
+      "root_pc": 4,
+      "quality": "7sus4",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        0,
+        2,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 2,
+      "id": "common_grip_0066",
+      "和弦名": "E7sus4",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "3": 2,
+        "5": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 4,
+      "quality": "m6",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        2,
+        0,
+        2,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 2,
+      "id": "common_grip_0071",
+      "和弦名": "Em6",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "2": 2,
+        "4": 1,
+        "5": 1
+      },
+      "横按": [
+        4,
+        5,
+        2
+      ]
+    },
+    {
+      "root_pc": 4,
+      "quality": "m7",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        2,
+        0,
+        3,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0074",
+      "和弦名": "Em7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 2,
+        "4": 1,
+        "5": 1
+      },
+      "横按": [
+        4,
+        5,
+        2
+      ]
+    },
+    {
+      "root_pc": 4,
+      "quality": "maj7",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        1,
+        1,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 2,
+      "id": "common_grip_0078",
+      "和弦名": "Emaj7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "3": 1,
+        "4": 1,
+        "5": 2
+      },
+      "横按": [
+        3,
+        4,
+        1
+      ]
+    },
+    {
+      "root_pc": 6,
+      "quality": "dim",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        0,
+        -1,
+        2,
+        1,
+        -1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 3,
+      "id": "common_grip_0085",
+      "和弦名": "F♯dim",
+      "审查用途": "中间隔弦，逐弦拨奏备选",
+      "建议手指_按弦号": {
+        "2": 1,
+        "3": 3,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 6,
+      "quality": "m9",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        0,
+        2,
+        1,
+        2,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 4,
+      "id": "common_grip_0087",
+      "和弦名": "F♯m9",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "2": 4,
+        "3": 1,
+        "4": 3,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "6",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0088",
+      "和弦名": "G6",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "5": 1,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "7sus4",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        3,
+        0,
+        0,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0089",
+      "和弦名": "G7sus4",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "5": 3,
+        "6": 2
+      },
+      "横按": [
+        1,
+        2,
+        1
+      ]
+    },
+    {
+      "root_pc": 7,
+      "quality": "9",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0090",
+      "和弦名": "G9",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "add9",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        0,
+        0,
+        2,
+        0,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0091",
+      "和弦名": "Gadd9",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 3,
+        "3": 1,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "aug",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        2,
+        1,
+        0,
+        0,
+        -1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0092",
+      "和弦名": "Gaug",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "4": 1,
+        "5": 2,
+        "6": 3
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "m",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        1,
+        0,
+        0,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0095",
+      "和弦名": "Gm",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 4,
+        "2": 3,
+        "5": 1,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "maj7",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        2,
+        0,
+        0,
+        0,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0097",
+      "和弦名": "Gmaj7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 2,
+        "5": 1,
+        "6": 3
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 7,
+      "quality": "sus2",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        0,
+        0,
+        0,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0099",
+      "和弦名": "Gsus2",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "6": 2
+      },
+      "横按": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "root_pc": 7,
+      "quality": "sus4",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        3,
+        0,
+        0,
+        1,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0100",
+      "和弦名": "Gsus4",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 4,
+        "2": 1,
+        "5": 3,
+        "6": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 8,
+      "quality": "dim7",
+      "bass_pc": 2,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        0,
+        1,
+        0,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 1,
+      "finger_count": 2,
+      "id": "common_grip_0101",
+      "和弦名": "A♭dim7/D",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 2,
+        "3": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 9,
+      "quality": "6",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        2,
+        2,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 1,
+      "id": "common_grip_0104",
+      "和弦名": "A6",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 1
+      },
+      "横按": [
+        1,
+        4,
+        2
+      ]
+    },
+    {
+      "root_pc": 9,
+      "quality": "add9",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        4,
+        2,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 4,
+      "finger_count": 2,
+      "id": "common_grip_0107",
+      "和弦名": "Aadd9",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 1,
+        "3": 2,
+        "4": 1
+      },
+      "横按": [
+        2,
+        4,
+        2
+      ]
+    },
+    {
+      "root_pc": 9,
+      "quality": "dim",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        1,
+        2,
+        1,
+        -1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 2,
+      "id": "common_grip_0109",
+      "和弦名": "Adim",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "2": 1,
+        "3": 2,
+        "4": 1
+      },
+      "横按": [
+        2,
+        4,
+        1
+      ]
+    },
+    {
+      "root_pc": 9,
+      "quality": "dim7",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        1,
+        2,
+        1,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 3,
+      "id": "common_grip_0110",
+      "和弦名": "Adim7",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "1": 3,
+        "2": 1,
+        "3": 2,
+        "4": 1
+      },
+      "横按": [
+        2,
+        4,
+        1
+      ]
+    },
+    {
+      "root_pc": 9,
+      "quality": "maj7",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        1,
+        2,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 3,
+      "id": "common_grip_0116",
+      "和弦名": "Amaj7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "2": 3,
+        "3": 1,
+        "4": 2
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 9,
+      "quality": "maj9",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        4,
+        2,
+        4
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 4,
+      "finger_count": 3,
+      "id": "common_grip_0118",
+      "和弦名": "Amaj9",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "1": 3,
+        "2": 1,
+        "3": 2,
+        "4": 1
+      },
+      "横按": [
+        2,
+        4,
+        2
+      ]
+    },
+    {
+      "root_pc": 9,
+      "quality": "sus2",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        2,
+        4,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 4,
+      "finger_count": 2,
+      "id": "common_grip_0119",
+      "和弦名": "Asus2",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "3": 2,
+        "4": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 9,
+      "quality": "sus4",
+      "bass_pc": 9,
+      "frets_6_to_1": [
+        -1,
+        0,
+        0,
+        -1,
+        3,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 3,
+      "finger_count": 1,
+      "id": "common_grip_0120",
+      "和弦名": "Asus4",
+      "审查用途": "中间隔弦，逐弦拨奏备选",
+      "建议手指_按弦号": {
+        "2": 1
+      },
+      "横按": null
+    },
+    {
+      "root_pc": 11,
+      "quality": "7sus4",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        2,
+        2,
+        0,
+        0
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 1,
+      "id": "common_grip_0126",
+      "和弦名": "B7sus4",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "3": 1,
+        "4": 1,
+        "5": 1
+      },
+      "横按": [
+        3,
+        5,
+        2
+      ]
+    },
+    {
+      "root_pc": 11,
+      "quality": "m9",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        0,
+        2,
+        2,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "open_extension",
+      "priority": 2,
+      "max_fret": 2,
+      "finger_count": 2,
+      "id": "common_grip_0130",
+      "和弦名": "Bm9",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "5": 2
+      },
+      "横按": [
+        1,
+        3,
+        2
+      ]
+    },
+    {
+      "root_pc": 0,
+      "quality": "m",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        3,
+        5,
+        5,
+        4,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 5,
+      "finger_count": 4,
+      "id": "common_grip_0137",
+      "和弦名": "Cm/G",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 4,
+        "4": 3,
+        "5": 1,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        3
+      ]
+    },
+    {
+      "root_pc": 1,
+      "quality": "",
+      "bass_pc": 8,
+      "frets_6_to_1": [
+        4,
+        4,
+        6,
+        6,
+        6,
+        4
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 6,
+      "finger_count": 4,
+      "id": "common_grip_0145",
+      "和弦名": "D♭/A♭",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 4,
+        "3": 3,
+        "4": 2,
+        "5": 1,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        4
+      ]
+    },
+    {
+      "root_pc": 1,
+      "quality": "m",
+      "bass_pc": 8,
+      "frets_6_to_1": [
+        4,
+        4,
+        6,
+        6,
+        5,
+        4
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 6,
+      "finger_count": 4,
+      "id": "common_grip_0151",
+      "和弦名": "D♭m/A♭",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 4,
+        "4": 3,
+        "5": 1,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        4
+      ]
+    },
+    {
+      "root_pc": 3,
+      "quality": "",
+      "bass_pc": 3,
+      "frets_6_to_1": [
+        -1,
+        6,
+        5,
+        3,
+        4,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 6,
+      "finger_count": 4,
+      "id": "common_grip_0168",
+      "和弦名": "E♭",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 1,
+        "4": 3,
+        "5": 4
+      },
+      "横按": [
+        1,
+        3,
+        3
+      ]
+    },
+    {
+      "root_pc": 5,
+      "quality": "6",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        1,
+        -1,
+        3,
+        2,
+        3,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0188",
+      "和弦名": "F6",
+      "审查用途": "中间隔弦，逐弦拨奏备选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 4,
+        "3": 2,
+        "4": 3,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        1
+      ]
+    },
+    {
+      "root_pc": 5,
+      "quality": "7",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        1,
+        3,
+        1,
+        2,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0190",
+      "和弦名": "F7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 2,
+        "4": 1,
+        "5": 3,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        1
+      ]
+    },
+    {
+      "root_pc": 5,
+      "quality": "7sus4",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        1,
+        3,
+        1,
+        3,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0191",
+      "和弦名": "F7sus4",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 3,
+        "4": 1,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        1
+      ]
+    },
+    {
+      "root_pc": 5,
+      "quality": "dim7",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        3,
+        4,
+        3,
+        4
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 3,
+      "id": "common_grip_0193",
+      "和弦名": "Fdim7",
+      "审查用途": "特定和声色彩时使用",
+      "建议手指_按弦号": {
+        "1": 3,
+        "2": 1,
+        "3": 2,
+        "4": 1
+      },
+      "横按": [
+        2,
+        4,
+        3
+      ]
+    },
+    {
+      "root_pc": 5,
+      "quality": "m",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        1,
+        3,
+        3,
+        1,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0194",
+      "和弦名": "Fm",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 3,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        1
+      ]
+    },
+    {
+      "root_pc": 5,
+      "quality": "m7",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        1,
+        3,
+        1,
+        1,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 2,
+      "id": "common_grip_0196",
+      "和弦名": "Fm7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 1,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        1
+      ]
+    },
+    {
+      "root_pc": 5,
+      "quality": "sus4",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        1,
+        3,
+        3,
+        3,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0204",
+      "和弦名": "Fsus4",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 4,
+        "4": 3,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        1
+      ]
+    },
+    {
+      "root_pc": 6,
+      "quality": "",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        4,
+        4,
+        3,
+        2,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 4,
+      "id": "common_grip_0206",
+      "和弦名": "F♯",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 2,
+        "4": 4,
+        "5": 3,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        2
+      ]
+    },
+    {
+      "root_pc": 6,
+      "quality": "7",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        4,
+        2,
+        3,
+        2,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 3,
+      "id": "common_grip_0210",
+      "和弦名": "F♯7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 2,
+        "4": 1,
+        "5": 3,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        2
+      ]
+    },
+    {
+      "root_pc": 6,
+      "quality": "7sus4",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        4,
+        2,
+        4,
+        2,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 3,
+      "id": "common_grip_0211",
+      "和弦名": "F♯7sus4",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 3,
+        "4": 1,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        2
+      ]
+    },
+    {
+      "root_pc": 6,
+      "quality": "dim7",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        -1,
+        1,
+        2,
+        1,
+        -1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 2,
+      "finger_count": 3,
+      "id": "common_grip_0215",
+      "和弦名": "F♯dim7",
+      "审查用途": "中间隔弦，逐弦拨奏备选",
+      "建议手指_按弦号": {
+        "2": 1,
+        "3": 3,
+        "4": 1,
+        "6": 2
+      },
+      "横按": [
+        2,
+        4,
+        1
+      ]
+    },
+    {
+      "root_pc": 6,
+      "quality": "m",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        4,
+        4,
+        2,
+        2,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 3,
+      "id": "common_grip_0218",
+      "和弦名": "F♯m",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 3,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        2
+      ]
+    },
+    {
+      "root_pc": 6,
+      "quality": "m7",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        4,
+        2,
+        2,
+        2,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 2,
+      "id": "common_grip_0220",
+      "和弦名": "F♯m7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 1,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        2
+      ]
+    },
+    {
+      "root_pc": 7,
+      "quality": "",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        5,
+        5,
+        4,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 5,
+      "finger_count": 4,
+      "id": "common_grip_0232",
+      "和弦名": "G",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 2,
+        "4": 4,
+        "5": 3,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        3
+      ]
+    },
+    {
+      "root_pc": 7,
+      "quality": "7",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        5,
+        3,
+        4,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 5,
+      "finger_count": 3,
+      "id": "common_grip_0233",
+      "和弦名": "G7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 2,
+        "4": 1,
+        "5": 3,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        3
+      ]
+    },
+    {
+      "root_pc": 7,
+      "quality": "7sus4",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        5,
+        3,
+        5,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 5,
+      "finger_count": 3,
+      "id": "common_grip_0234",
+      "和弦名": "G7sus4",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 3,
+        "4": 1,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        3
+      ]
+    },
+    {
+      "root_pc": 7,
+      "quality": "m",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        5,
+        5,
+        3,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 5,
+      "finger_count": 3,
+      "id": "common_grip_0239",
+      "和弦名": "Gm",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 3,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        3
+      ]
+    },
+    {
+      "root_pc": 7,
+      "quality": "m7",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        5,
+        3,
+        3,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 5,
+      "finger_count": 2,
+      "id": "common_grip_0241",
+      "和弦名": "Gm7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 1,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        3
+      ]
+    },
+    {
+      "root_pc": 7,
+      "quality": "sus4",
+      "bass_pc": 7,
+      "frets_6_to_1": [
+        3,
+        5,
+        5,
+        5,
+        3,
+        3
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 5,
+      "finger_count": 4,
+      "id": "common_grip_0246",
+      "和弦名": "Gsus4",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 4,
+        "4": 3,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        3
+      ]
+    },
+    {
+      "root_pc": 8,
+      "quality": "",
+      "bass_pc": 8,
+      "frets_6_to_1": [
+        4,
+        6,
+        6,
+        5,
+        4,
+        4
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 6,
+      "finger_count": 4,
+      "id": "common_grip_0248",
+      "和弦名": "A♭",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 2,
+        "4": 4,
+        "5": 3,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        4
+      ]
+    },
+    {
+      "root_pc": 8,
+      "quality": "7",
+      "bass_pc": 8,
+      "frets_6_to_1": [
+        4,
+        6,
+        4,
+        5,
+        4,
+        4
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 6,
+      "finger_count": 3,
+      "id": "common_grip_0251",
+      "和弦名": "A♭7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 2,
+        "4": 1,
+        "5": 3,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        4
+      ]
+    },
+    {
+      "root_pc": 8,
+      "quality": "7sus4",
+      "bass_pc": 8,
+      "frets_6_to_1": [
+        4,
+        6,
+        4,
+        6,
+        4,
+        4
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 6,
+      "finger_count": 3,
+      "id": "common_grip_0253",
+      "和弦名": "A♭7sus4",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 3,
+        "4": 1,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        4
+      ]
+    },
+    {
+      "root_pc": 8,
+      "quality": "m",
+      "bass_pc": 8,
+      "frets_6_to_1": [
+        4,
+        6,
+        6,
+        4,
+        4,
+        4
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 6,
+      "finger_count": 3,
+      "id": "common_grip_0258",
+      "和弦名": "A♭m",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 3,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        4
+      ]
+    },
+    {
+      "root_pc": 8,
+      "quality": "m7",
+      "bass_pc": 8,
+      "frets_6_to_1": [
+        4,
+        6,
+        4,
+        4,
+        4,
+        4
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 6,
+      "finger_count": 2,
+      "id": "common_grip_0260",
+      "和弦名": "A♭m7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "4": 1,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        4
+      ]
+    },
+    {
+      "root_pc": 8,
+      "quality": "sus4",
+      "bass_pc": 8,
+      "frets_6_to_1": [
+        4,
+        6,
+        6,
+        6,
+        4,
+        4
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 6,
+      "finger_count": 4,
+      "id": "common_grip_0269",
+      "和弦名": "A♭sus4",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 4,
+        "4": 3,
+        "5": 2,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        4
+      ]
+    },
+    {
+      "root_pc": 10,
+      "quality": "7",
+      "bass_pc": 10,
+      "frets_6_to_1": [
+        -1,
+        1,
+        3,
+        1,
+        3,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0274",
+      "和弦名": "B♭7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 3,
+        "3": 1,
+        "4": 2,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        1
+      ]
+    },
+    {
+      "root_pc": 10,
+      "quality": "m",
+      "bass_pc": 10,
+      "frets_6_to_1": [
+        -1,
+        1,
+        3,
+        3,
+        2,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0278",
+      "和弦名": "B♭m",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 4,
+        "4": 3,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        1
+      ]
+    },
+    {
+      "root_pc": 10,
+      "quality": "m7",
+      "bass_pc": 10,
+      "frets_6_to_1": [
+        -1,
+        1,
+        3,
+        1,
+        2,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0279",
+      "和弦名": "B♭m7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 1,
+        "4": 3,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        1
+      ]
+    },
+    {
+      "root_pc": 10,
+      "quality": "maj7",
+      "bass_pc": 10,
+      "frets_6_to_1": [
+        -1,
+        1,
+        3,
+        2,
+        3,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 4,
+      "id": "common_grip_0283",
+      "和弦名": "B♭maj7",
+      "审查用途": "横按候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 4,
+        "3": 2,
+        "4": 3,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        1
+      ]
+    },
+    {
+      "root_pc": 10,
+      "quality": "sus2",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        1,
+        1,
+        3,
+        3,
+        1,
+        1
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 3,
+      "finger_count": 3,
+      "id": "common_grip_0285",
+      "和弦名": "B♭sus2/F",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 3,
+        "4": 2,
+        "5": 1,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        1
+      ]
+    },
+    {
+      "root_pc": 11,
+      "quality": "",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        2,
+        4,
+        4,
+        4,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 4,
+      "id": "common_grip_0290",
+      "和弦名": "B/F♯",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 4,
+        "3": 3,
+        "4": 2,
+        "5": 1,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        2
+      ]
+    },
+    {
+      "root_pc": 11,
+      "quality": "m",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        2,
+        4,
+        4,
+        3,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 4,
+      "id": "common_grip_0297",
+      "和弦名": "Bm/F♯",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 4,
+        "4": 3,
+        "5": 1,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        2
+      ]
+    },
+    {
+      "root_pc": 11,
+      "quality": "m7",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        2,
+        4,
+        2,
+        3,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 3,
+      "id": "common_grip_0298",
+      "和弦名": "Bm7/F♯",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 1,
+        "4": 3,
+        "5": 1,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        2
+      ]
+    },
+    {
+      "root_pc": 11,
+      "quality": "maj7",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        2,
+        4,
+        3,
+        4,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 4,
+      "id": "common_grip_0300",
+      "和弦名": "Bmaj7/F♯",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 4,
+        "3": 2,
+        "4": 3,
+        "5": 1,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        2
+      ]
+    },
+    {
+      "root_pc": 11,
+      "quality": "sus2",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        2,
+        4,
+        4,
+        2,
+        2
+      ],
+      "source_urls": [
+        "https://github.com/tombatossals/chords-db"
+      ],
+      "tier": "common_barre",
+      "priority": 3,
+      "max_fret": 4,
+      "finger_count": 3,
+      "id": "common_grip_0301",
+      "和弦名": "Bsus2/F♯",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 3,
+        "4": 2,
+        "5": 1,
+        "6": 1
+      },
+      "横按": [
+        1,
+        6,
+        2
+      ]
+    },
+    {
+      "id": "reviewed_001",
+      "root_pc": 5,
+      "quality": "add9",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        3,
+        2,
+        1,
+        3
+      ],
+      "tier": "reviewed_standard",
+      "priority": 0,
+      "source_urls": [
+        "https://www.guitar-chord.org/add9.html"
+      ],
+      "since_version": 2,
+      "max_fret": 3,
+      "finger_count": 4,
+      "approved_for_bound_grip_conflict": true,
+      "和弦名": "Fadd9",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 4,
+        "2": 1,
+        "3": 2,
+        "4": 3
+      },
+      "横按": null
+    },
+    {
+      "id": "reviewed_002",
+      "root_pc": 5,
+      "quality": "sus2",
+      "bass_pc": 5,
+      "frets_6_to_1": [
+        -1,
+        -1,
+        3,
+        0,
+        1,
+        1
+      ],
+      "tier": "reviewed_standard",
+      "priority": 1,
+      "source_urls": [
+        "https://www.guitar-chord.org/sus2-chords.html"
+      ],
+      "since_version": 2,
+      "max_fret": 3,
+      "finger_count": 2,
+      "和弦名": "Fsus2",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "4": 2
+      },
+      "横按": [
+        1,
+        2,
+        1
+      ]
+    },
+    {
+      "id": "reviewed_003",
+      "root_pc": 11,
+      "quality": "sus2",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        4,
+        4,
+        2,
+        2
+      ],
+      "tier": "reviewed_standard",
+      "priority": 1,
+      "source_urls": [
+        "https://www.guitar-chord.org/sus2-chords.html"
+      ],
+      "since_version": 2,
+      "max_fret": 4,
+      "finger_count": 3,
+      "和弦名": "Bsus2",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 1,
+        "3": 3,
+        "4": 2,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        2
+      ]
+    },
+    {
+      "id": "reviewed_004",
+      "root_pc": 4,
+      "quality": "sus2",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        2,
+        4,
+        4,
+        0,
+        0
+      ],
+      "tier": "reviewed_standard",
+      "priority": 1,
+      "source_urls": [
+        "https://www.guitar-chord.org/sus2-chords.html"
+      ],
+      "since_version": 2,
+      "max_fret": 4,
+      "finger_count": 3,
+      "和弦名": "Esus2",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "3": 3,
+        "4": 2,
+        "5": 1
+      },
+      "横按": null
+    },
+    {
+      "id": "reviewed_006",
+      "root_pc": 11,
+      "quality": "maj7",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        4,
+        3,
+        4,
+        2
+      ],
+      "tier": "reviewed_standard",
+      "priority": 1,
+      "source_urls": [
+        "https://www.guitar-chord.org/capo-2.html"
+      ],
+      "since_version": 2,
+      "max_fret": 4,
+      "finger_count": 4,
+      "和弦名": "Bmaj7",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 4,
+        "3": 2,
+        "4": 3,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        2
+      ]
+    },
+    {
+      "id": "reviewed_009",
+      "root_pc": 2,
+      "quality": "",
+      "bass_pc": 6,
+      "frets_6_to_1": [
+        2,
+        0,
+        0,
+        2,
+        3,
+        2
+      ],
+      "tier": "reviewed_standard",
+      "priority": 1,
+      "source_urls": [
+        "https://www.guitar-chord.org/d-inversions.html"
+      ],
+      "since_version": 2,
+      "max_fret": 3,
+      "finger_count": 3,
+      "和弦名": "D/F♯",
+      "审查用途": "指定低音时使用",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 3,
+        "3": 1,
+        "6": 2
+      },
+      "横按": [
+        1,
+        3,
+        2
+      ]
+    },
+    {
+      "id": "reviewed_010",
+      "root_pc": 1,
+      "quality": "",
+      "bass_pc": 1,
+      "frets_6_to_1": [
+        -1,
+        4,
+        6,
+        6,
+        6,
+        4
+      ],
+      "tier": "standard_movable",
+      "priority": 1,
+      "source_urls": [
+        "https://www.guitar-chord.org/chart.html"
+      ],
+      "since_version": 2,
+      "max_fret": 6,
+      "finger_count": 4,
+      "和弦名": "D♭",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 4,
+        "3": 3,
+        "4": 2,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        4
+      ]
+    },
+    {
+      "id": "reviewed_011",
+      "root_pc": 3,
+      "quality": "",
+      "bass_pc": 3,
+      "frets_6_to_1": [
+        -1,
+        6,
+        8,
+        8,
+        8,
+        6
+      ],
+      "tier": "standard_movable",
+      "priority": 1,
+      "source_urls": [
+        "https://www.guitar-chord.org/chart.html"
+      ],
+      "since_version": 2,
+      "max_fret": 8,
+      "finger_count": 4,
+      "和弦名": "E♭",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 4,
+        "3": 3,
+        "4": 2,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        6
+      ]
+    },
+    {
+      "id": "reviewed_012",
+      "root_pc": 0,
+      "quality": "m",
+      "bass_pc": 0,
+      "frets_6_to_1": [
+        -1,
+        3,
+        5,
+        5,
+        4,
+        3
+      ],
+      "tier": "standard_movable",
+      "priority": 1,
+      "source_urls": [
+        "https://www.guitar-chord.org/chart.html"
+      ],
+      "since_version": 2,
+      "max_fret": 5,
+      "finger_count": 4,
+      "和弦名": "Cm",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 4,
+        "4": 3,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        3
+      ]
+    },
+    {
+      "id": "reviewed_013",
+      "root_pc": 1,
+      "quality": "m",
+      "bass_pc": 1,
+      "frets_6_to_1": [
+        -1,
+        4,
+        6,
+        6,
+        5,
+        4
+      ],
+      "tier": "standard_movable",
+      "priority": 1,
+      "source_urls": [
+        "https://www.guitar-chord.org/chart.html"
+      ],
+      "since_version": 2,
+      "max_fret": 6,
+      "finger_count": 4,
+      "和弦名": "D♭m",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 4,
+        "4": 3,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        4
+      ]
+    },
+    {
+      "id": "reviewed_014",
+      "root_pc": 3,
+      "quality": "m",
+      "bass_pc": 3,
+      "frets_6_to_1": [
+        -1,
+        6,
+        8,
+        8,
+        7,
+        6
+      ],
+      "tier": "standard_movable",
+      "priority": 1,
+      "source_urls": [
+        "https://www.guitar-chord.org/chart.html"
+      ],
+      "since_version": 2,
+      "max_fret": 8,
+      "finger_count": 4,
+      "和弦名": "E♭m",
+      "审查用途": "常规候选",
+      "建议手指_按弦号": {
+        "1": 1,
+        "2": 2,
+        "3": 4,
+        "4": 3,
+        "5": 1
+      },
+      "横按": [
+        1,
+        5,
+        6
+      ]
+    },
+    {
+      "id": "complete_open_b_minor_seventh",
+      "finger_count": 3,
+      "root_pc": 11,
+      "quality": "m7",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        0,
+        2,
+        0,
+        2
+      ],
+      "tier": "complete_open_template",
+      "priority": 0,
+      "和弦名": "Bm7",
+      "审查用途": "程序内置补充指型",
+      "建议手指_按弦号": {
+        "1": 3,
+        "3": 2,
+        "5": 1
+      },
+      "横按": null
+    },
+    {
+      "id": "complete_five_string_e_aug",
+      "finger_count": 2,
+      "root_pc": 4,
+      "quality": "aug",
+      "bass_pc": 4,
+      "frets_6_to_1": [
+        0,
+        -1,
+        2,
+        1,
+        1,
+        0
+      ],
+      "tier": "complete_closed_template",
+      "priority": 1,
+      "和弦名": "Eaug",
+      "审查用途": "程序内置补充指型",
+      "建议手指_按弦号": {
+        "2": 1,
+        "3": 1,
+        "4": 2
+      },
+      "横按": [
+        2,
+        3,
+        1
+      ]
+    },
+    {
+      "id": "user_b_half_diminished_x2323x",
+      "root_pc": 11,
+      "quality": "m7b5",
+      "bass_pc": 11,
+      "frets_6_to_1": [
+        -1,
+        2,
+        3,
+        2,
+        3,
+        -1
+      ],
+      "tier": "complete_closed_template",
+      "priority": 0,
+      "max_fret": 3,
+      "finger_count": 4,
+      "和弦名": "Bm7♭5",
+      "审查用途": "用户提供的常用指型",
+      "建议手指_按弦号": {
+        "5": 1,
+        "4": 3,
+        "3": 2,
+        "2": 4
+      },
+      "横按": null
+    }
+  ]
+}

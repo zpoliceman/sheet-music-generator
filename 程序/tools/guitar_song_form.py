@@ -11,11 +11,18 @@ from statistics import median
 
 
 def source_digest(project):
-    data=[project['accepted_vocal_project'],project['arrangements']['guitar'],
+    guitar = project['arrangements']['guitar']
+    if 'instrumental_voice_replay' in guitar:
+        # The same performed score may be reopened from a print source or
+        # from a generation seed. Its storage location does not alter the music.
+        guitar = {k:v for k,v in guitar.items() if k != 'instrumental_voice_replay'}
+    data=[project['accepted_vocal_project'],guitar,
           project.get('bar_boundary_revision'),project['shared_analysis'].get('harmony_windows'),
           project['shared_analysis'].get('sections')]
     if project.get('right_hand_selection'):
         data.append(project['right_hand_selection'])
+    if project.get('harmony_v2'):
+        data.append(project['harmony_v2'].get('digest'))
     return hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
@@ -150,12 +157,44 @@ def find_sections(project,bars,editable,profiles,capos):
     return result
 
 
+def _same_words(a, b):
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return (min(len(a), len(b)) >= 4
+            and min(len(a), len(b)) >= .75 * max(len(a), len(b))
+            and SequenceMatcher(None, a, b, autojunk=False).ratio() >= .80)
+
+
+def _complete_phrase_ok(bars, starts, length, matched_lines=0):
+    """Require >=8 non-pickup bars, or >=6 non-pickup bars with >=2 matched sung lines and >=12s."""
+    non_pickup = min(sum(not b.get('pickup') for b in bars[s:s+length]) for s in starts)
+    if non_pickup >= 8:
+        return True
+    if non_pickup < 6 or matched_lines < 2:
+        return False
+    seconds = min(bars[s+length-1]['end_seconds'] - bars[s]['start_seconds'] for s in starts)
+    return seconds >= 12.0
+
+
 def long_sections(project,bars,editable,profiles,capos):
     """已有长段优先；三次起唱中有转调时，分开比较每对连续相同的唱句。"""
-    groups=[g.copy() for g in find_sections(project,bars,editable,profiles,capos) if g['length']>=8]
     voice=project['accepted_vocal_project']
     lines=sung_lines(voice,bars)
     chars=voice['lyrics']['characters']
+
+    def lines_inside(start, length):
+        return sum(start - 1 <= l['bar'] < start + length for l in lines)
+
+    groups=[]
+    for g in find_sections(project,bars,editable,profiles,capos):
+        matched_lines = min(lines_inside(s, g['length']) for s in g['starts'])
+        if _complete_phrase_ok(bars, g['starts'], g['length'], matched_lines):
+            item = g.copy()
+            if g['length'] < 8:
+                item['complete_phrase'] = True
+            groups.append(item)
     def compatible(a,b):
         return (bars[a]['meter']==bars[b]['meter'] and capos[a]==capos[b]
                 and bars[a]['end_tick']-bars[a]['start_tick']==bars[b]['end_tick']-bars[b]['start_tick']
@@ -178,10 +217,10 @@ def long_sections(project,bars,editable,profiles,capos):
     candidates=[]
     for a,b in combinations(range(len(lines)),2):
         j=0
-        while b+j<len(lines) and a+j<b and lines[a+j]['words'] and lines[a+j]['words']==lines[b+j]['words']:
+        while b+j<len(lines) and a+j<b and _same_words(lines[a+j]['words'], lines[b+j]['words']):
             if abs((lines[a+j]['bar']-lines[a]['bar'])-(lines[b+j]['bar']-lines[b]['bar']))>1:break
             j+=1
-        if j<2 or (a and b and lines[a-1]['words']==lines[b-1]['words']):
+        if j<2 or (a and b and _same_words(lines[a-1]['words'], lines[b-1]['words'])):
             continue
         x,y=lines[a]['bar'],lines[b]['bar']
         end=min(lines[a+j-1]['bar']-x,lines[b+j-1]['bar']-y)+1
@@ -195,14 +234,20 @@ def long_sections(project,bars,editable,profiles,capos):
             if good:
                 run.append(k)
             elif run:
-                if len(run)>=8:
-                    aff=sum(profile_similarity(profiles[x+v],profiles[y+v]) for v in run)/len(run)
-                    if aff>=.68:candidates.append((len(run),aff,x+run[0],y+run[0]))
+                s1, s2, rlen = x+run[0], y+run[0], len(run)
+                if _complete_phrase_ok(bars, [s1, s2], rlen, j):
+                    aff=sum(profile_similarity(profiles[x+v],profiles[y+v]) for v in run)/rlen
+                    if aff>=.68:candidates.append((rlen,aff,s1,s2,rlen<8))
                 run=[]
-    for length,aff,x,y in sorted(candidates,reverse=True):
+    for length,aff,x,y,short_complete in sorted(candidates,reverse=True):
         indices={s+i for s in (x,y) for i in range(length)}
         if len(indices)==2*length and not indices.intersection(occupied):
-            groups.append(dict(name='副歌',starts=[x,y],length=length,similarity=round(aff,3)))
+            has_later_chorus = any(g['name']=='副歌' and g['starts'][0]>x for g in groups)
+            label = '主歌' if has_later_chorus and not any(g['name']=='主歌' for g in groups) else '副歌'
+            item = dict(name=label,starts=[x,y],length=length,similarity=round(aff,3))
+            if short_complete:
+                item['complete_phrase'] = True
+            groups.append(item)
             occupied.update(indices)
     # 变调夹或实际调性不同的遍次各自编排。其余相同调性的两遍仍可共用。
     from guitar_capo import capo_at
@@ -222,9 +267,10 @@ def long_sections(project,bars,editable,profiles,capos):
     clocks=[clock(i) for i in range(len(bars))]
     matched=[]
     for g in groups:
+        floor = 6 if g.get('complete_phrase') else 8
         compatible_starts=defaultdict(list)
         for start in g['starts']:
-            if sum(not b.get('pickup') for b in bars[start:start+g['length']])>=8:
+            if sum(not b.get('pickup') for b in bars[start:start+g['length']])>=floor:
                 compatible_starts[tuple(clocks[start:start+g['length']])].append(start)
         matched.extend({**g,'starts':starts} for starts in compatible_starts.values() if len(starts)>1)
     return matched

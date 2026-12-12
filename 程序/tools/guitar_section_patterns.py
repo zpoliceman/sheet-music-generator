@@ -150,7 +150,7 @@ def _editable_bars(project, blocks):
             row = timeline[number-1]; a, b = row['start_tick'], row['end_tick']
             fixed = [n for n in notes if not _ordinary(guitar,n) and n['start_tick'] < b and n['end_tick'] > a]
             for identity, attack, reattack in handovers:
-                if attack < b and reattack >= a and by_id[identity] not in fixed:
+                if attack < b and reattack >= a and identity in by_id and by_id[identity] not in fixed:
                     fixed.append(by_id[identity])
             local = [n for n in notes if _ordinary(guitar,n) and a <= n['start_tick'] < b]
             reason = ('instrumental_boundary' if fixed else 'partial_measure' if row.get('meter') not in ([3,4],[4,4]) or b-a != row['meter'][0]*480 or row.get('pickup',False)

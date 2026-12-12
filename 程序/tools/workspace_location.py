@@ -4,6 +4,7 @@ from functools import lru_cache
 import os
 import hashlib
 import json
+import re
 
 
 def workspace_root(root):
@@ -89,5 +90,15 @@ def local_path(value, root=None):
             actual = root.joinpath(*relative.parts)
         if not actual.resolve().is_relative_to(workspace.resolve()):
             raise ValueError('历史路径指向工程外部，拒绝访问。')
-        return actual
+        original = actual
+        break
+    # 搬迁后证据清单仍绑定原地址及文件摘要。只读复用同一音源的特征文件。
+    if (original.parent.name == 'features' and original.parent.parent.name == 'arrangement'
+            and re.fullmatch(r'v1_[a-f0-9]{16}_\d+_\d+_\d+_\d+\.(?:npz|json)', original.name)
+            and not original.exists()):
+        workspace = workspace_root(root)
+        if original.resolve().is_relative_to(workspace/'test_outputs/accompaniment_runs/desktop'):
+            matches = list((workspace/'可编辑工程').glob('*/*/arrangement/features/'+original.name))
+            if len(matches) == 1:
+                return matches[0]
     return original
