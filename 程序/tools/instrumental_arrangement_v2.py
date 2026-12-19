@@ -1,4 +1,5 @@
 """Atomically rebuild instrumental guitar voices on the projected score and original audio clock."""
+import accompaniment_policy as accompaniment
 from collections import defaultdict
 from copy import deepcopy
 from hashlib import sha256
@@ -24,7 +25,7 @@ from listening_reviews import for_recording
 
 NAME = 'instrumental_arrangement_v2'
 VERSION = 2
-VOICE_POLICY_VERSION = '3.1'
+VOICE_POLICY_VERSION = '3.2'
 POLICY = dict(version=VERSION, polyphonic_engine='v3.1', maximum_fret=12, maximum_hand_span=5,
               maximum_shift_frets_per_second=24)
 KINDS = {'intro','interlude','outro','instrumental'}
@@ -377,11 +378,17 @@ def _restore(work,old):
         harmony['capo_suggestions']=deepcopy(backup['suggestions'])
 
 
-def _voice_policy(gate, *, pure=False, techniques=False):
+def _voice_policy(gate, *, pure=False, techniques=False, version='3.1', accompaniment_policy_version=None):
+    if version not in ('3.1','3.2'):
+        raise ValueError('未知声部策略')
     binding = gate.get('source_bindings', {}).get('drums')
     drums = ({'sha256': binding['sha256'], 'offset_seconds': binding.get('offset_seconds', 0.)}
              if binding else None)
-    policy = dict(voice_policy_version=VOICE_POLICY_VERSION, drums_available=bool(drums), drums=drums)
+    policy = dict(voice_policy_version=version, drums_available=bool(drums), drums=drums)
+    if accompaniment_policy_version is not None:
+        policy[accompaniment.KEY] = accompaniment_policy_version
+        if accompaniment.enabled(policy) and version != '3.2':
+            raise ValueError('3.3 伴奏要求 3.2 声部')
     if pure:
         policy['pure_strum_policy_version'] = pure_strum.VERSION
     if techniques:
@@ -389,14 +396,22 @@ def _voice_policy(gate, *, pure=False, techniques=False):
     return policy
 
 
-def _read_bound_evidence(evidence, binding_digest):
+def _read_bound_evidence(evidence, binding_digest, *, accompaniment_policy_version=None):
     if not evidence or evidence.get('input_binding_digest') != binding_digest:
         raise ValueError('当前录音绑定与离线重放材料不匹配')
     gate, melody = evidence['gate'], evidence['melody']
     policy = {}
+    if accompaniment.enabled(evidence) and 'voice_policy_version' not in evidence:
+        raise ValueError('伴奏缺少声部版本')
     if 'voice_policy_version' in evidence:
-        policy = _voice_policy(gate, pure='pure_strum_policy_version' in evidence,
-                               techniques='technique_policy_version' in evidence)
+        version = evidence['voice_policy_version']
+        if melody.get('polyphonic_ir', {}).get('voice_policy_version', version) != version:
+            raise ValueError('器乐声部策略与多音证据冲突')
+        policy = _voice_policy(gate, version=version, pure='pure_strum_policy_version' in evidence,
+                               techniques='technique_policy_version' in evidence,
+                               accompaniment_policy_version=evidence.get(accompaniment.KEY))
+        if 'frozen_performance' in evidence and accompaniment.enabled(policy):
+            policy['frozen_performance'] = deepcopy(evidence['frozen_performance'])
         if 'finger_policy_version' in evidence:
             from guitar_finger_continuity import VERSION as finger_version
             policy['finger_policy_version'] = finger_version
@@ -405,6 +420,10 @@ def _read_bound_evidence(evidence, binding_digest):
     digest_material = [binding_digest, gate, melody, policy] if policy else [binding_digest, gate, melody]
     if (policy or 'digest' in evidence) and evidence.get('digest') != _digest(digest_material):
         raise ValueError('器乐离线重放材料摘要不匹配')
+    if accompaniment_policy_version is not None:
+        _voice_policy(gate, version=policy.get('voice_policy_version'),
+                      accompaniment_policy_version=accompaniment_policy_version)
+        policy[accompaniment.KEY] = accompaniment_policy_version
     return deepcopy(gate), deepcopy(melody), policy
 
 
@@ -427,6 +446,8 @@ def _same_recording(previous, gate, digest):
 
 def rebuild_instrumentals_v2(project, *, source_dir=None, sources=None, cache_dir=None,
                             bound_evidence=None, position_profile=None, _restored=False,
+                            voice_policy_version=VOICE_POLICY_VERSION, ymt3_policy="auto",
+                            accompaniment_policy_version=None, frozen_performance=None, repeat_plan=None,
                             _previous=None, legacy_fingering=False, legacy_right_hand=False):
     """Validate a private revision, then publish. Missing evidence leaves historical scores intact."""
     def skipped(reason):
@@ -445,7 +466,8 @@ def rebuild_instrumentals_v2(project, *, source_dir=None, sources=None, cache_di
     evidence_mode = 'analysis'
     binding_digest = _digest(shared.get('input_binding',{}))
     if bound_evidence is not None:
-        gate,melody,voice_policy = _read_bound_evidence(bound_evidence, binding_digest)
+        gate,melody,voice_policy = _read_bound_evidence(bound_evidence, binding_digest,
+                                                          accompaniment_policy_version=accompaniment_policy_version)
         evidence_mode = bound_evidence.get('evidence_mode', 'analysis')
     else:
         gate=build_entry_gate(shared,vocal,g,sources,source_dir=source_dir)
@@ -453,23 +475,37 @@ def rebuild_instrumentals_v2(project, *, source_dir=None, sources=None, cache_di
         previous_ir = (previous or {}).get('melody',{}).get('polyphonic_ir',{})
         same_recording = _same_recording(previous, gate, binding_digest)
         expected_sha = previous_ir.get('cache_sha256') if same_recording else None
+        context = None
+        if voice_policy_version == '3.2':
+            clock = SongClock(vocal)
+            context = (shared.get('measure_textures', ()), measure_timeline(work),
+                       [dict(e,start_tick=b['start_tick']+e['at'],end_tick=b['start_tick']+e['end_at'])
+                        for b in work['harmony_v2']['measures'] for e in b['events']],
+                       _protection(work,clock,sections)[-1])
         melody=extract_melody(shared,vocal,g,gate,sources,source_dir=source_dir,cache_dir=cache_dir,
-                              expected_cache_sha256=expected_sha)
+                              expected_cache_sha256=expected_sha, voice_policy_version=voice_policy_version,
+                              ymt3_policy=ymt3_policy, strum_context=context)
         if ((not gate.get('source_bindings') and not melody.get('bindings'))
-                or (same_recording and _lost_polyphonic_evidence(previous, gate, melody))):
-            if not old:
+                or (ymt3_policy != "off" and same_recording and _lost_polyphonic_evidence(previous, gate, melody))):
+            if not old or ymt3_policy == "off":
                 return skipped('no_audio_or_cache')
-            gate,melody,voice_policy = _read_bound_evidence(previous, binding_digest)
+            gate,melody,voice_policy = _read_bound_evidence(previous, binding_digest,
+                                                              accompaniment_policy_version=accompaniment_policy_version)
             evidence_mode = 'bound_offline_replay'
         else:
             current = not legacy_right_hand and not legacy_fingering
-            voice_policy = _voice_policy(gate, pure=current, techniques=current)
+            voice_policy = _voice_policy(gate, pure=current, techniques=current, version=voice_policy_version,
+                                         accompaniment_policy_version=accompaniment_policy_version)
             if not legacy_fingering:
                 from guitar_finger_continuity import VERSION as finger_version
                 voice_policy['finger_policy_version'] = finger_version
             if 'verified_lead_attacks' in melody:
                 gate=build_entry_gate(shared,vocal,g,sources,source_dir=source_dir,
                                       verified_lead_attacks=melody['verified_lead_attacks'],initial_gate=gate)
+    enhanced = accompaniment.enabled(voice_policy)
+    if enhanced and frozen_performance:
+        voice_policy.setdefault('frozen_performance', deepcopy(frozen_performance))
+    frozen = voice_policy.get('frozen_performance')
     ir = melody.get('polyphonic_ir', {})
     section_evidence = {(r['start_tick'],r['end_tick']):r['section_status'] for r in ir.get('sections',())}
     if not (melody['notes'] or gate['rest_intervals'] or old
@@ -521,7 +557,18 @@ def rebuild_instrumentals_v2(project, *, source_dir=None, sources=None, cache_di
                        if 'texture_onset_intervals' in gate else allowed)
     strums={e['start_tick']:e for e in g.get('attack_events',()) if e.get('kind')=='strum'
             and containing(texture_allowed,e['start_tick'])}
-    positions=plan_positions(g,clock,fixed,leads,bars,profile=position_profile,profile_sections=sections)
+    if frozen:
+        positions = deepcopy(frozen['positions'])
+        for n in leads:
+            prior = frozen['leads'].get(n['id'])
+            if prior:
+                if any(n[k] != prior[k] for k in ('start_tick','end_tick','source_request_pitch_midi')):
+                    raise ValueError('冻结的器乐主音与当前拍轴不匹配')
+                n.update(deepcopy(prior))
+        g['instrumental_techniques'] = deepcopy(frozen['techniques'])
+    else:
+        positions=plan_positions(g,clock,fixed,leads,bars,profile=position_profile,profile_sections=sections,
+                                 voice_policy_version=voice_policy.get("voice_policy_version"))
     chords=[dict(e,start_tick=b['start_tick']+e['at'],end_tick=b['start_tick']+e['end_at'])
             for b in work['harmony_v2']['measures'] for e in b['events']]
     audit, sweeps = {}, []
@@ -542,18 +589,32 @@ def rebuild_instrumentals_v2(project, *, source_dir=None, sources=None, cache_di
             g['default_pattern_actions'] = sorted([*g.get('default_pattern_actions',()),*actions],
                                                  key=lambda e:e['start_tick'])
             # 保留第一遍的旋律八度、弦品和重音。第二遍在已定的发声弦之间重新求把位。
-            positions = plan_positions(g,clock,fixed+sweeps,leads,bars,preserve_leads=True)
+            if not frozen:
+                positions = plan_positions(g,clock,fixed+sweeps,leads,bars,preserve_leads=True)
+    if frozen and any(n['id'] not in frozen['leads'] for n in leads):
+        raise ValueError('主旋律缺少冻结把位')
     for n in leads:
         n['chord_id']=(containing(chords,n['start_tick']) or {}).get('chord_id')
     activity = (_clip(gate['texture_activity_intervals'],protected,clock)
                 if gate.get('source_bindings') and 'texture_activity_intervals' in gate else None)
+    changes = {}
+    if enhanced and (repeat_plan or {}).get('blocks'):
+        from guitar_repeat_variants import printed_measure_sources
+        printed = printed_measure_sources(repeat_plan)
+        jumps = [b['start_tick'] for i, b in enumerate(bars, 1) if i > 1
+                 and printed.get(i, i) != printed.get(i-1, i-1)+1]
+        gate_for_texture = dict(gate, jump_ticks=jumps)
+    else:
+        gate_for_texture = gate
     placed = fixed+leads
     if texture_allowed:
         placed = add_texture(g,bars,leads,fixed,texture_allowed,chords,positions,clock,
                              {t:e for t,e in strums.items() if e.get('pattern_id')!=pure_strum.PATTERN},
                              activity=activity,source_attacks=gate.get('texture_attacks',()),
                              ringout=intervals['ringout_intervals'],rests=rests,
-                             inner_voices=ir.get('inner_voices',()))
+                             inner_voices=ir.get('inner_voices',()), bass_voice=ir.get('bass_voice', ()),
+                             enhancement=(dict(ir=ir, gate=gate_for_texture, pure=audit.get('pure_strum_sections', ()),
+                                               changes=changes) if enhanced else None))
     g['notes']=sorted(placed+sweeps,key=lambda n:n['start_tick'])
     g['hand_positions']=positions
     groups=defaultdict(list)
@@ -567,7 +628,13 @@ def rebuild_instrumentals_v2(project, *, source_dir=None, sources=None, cache_di
     if voice_policy.get('finger_policy_version'):
         from guitar_finger_continuity import solve_continuous_fingerings
         generated = {n['id'] for group in groups.values() for n in group if not n.get('default_action_id')}
-        solve_continuous_fingerings(g, vocal, scopes=generated)
+        if frozen:
+            generated.difference_update(frozen['leads'])
+        if changes:
+            from instrumental_fingerstyle_v2 import solve_texture
+            solve_texture(g, vocal, generated, changes, solve_continuous_fingerings)
+        else:
+            solve_continuous_fingerings(g, vocal, scopes=generated)
     else:
         # Historical v3 / v3.1 evidence bound the old per-onset finger numbers.
         for t,new in groups.items():
@@ -606,6 +673,8 @@ def rebuild_instrumentals_v2(project, *, source_dir=None, sources=None, cache_di
                       **{k:n[k] for k in ('role','start_tick','end_tick','string','fret','pitch_midi','velocity')})
                  for n in g['notes'] if n['id'] not in fixed_ids]
     policy = POLICY if voice_policy else dict(POLICY, polyphonic_engine='v3')
+    if voice_policy.get('voice_policy_version') == '3.2':
+        policy = dict(policy, polyphonic_engine='v3.2')
     report=dict(version=VERSION,policy=policy,status='rebuilt',evidence_mode=evidence_mode,
                 voice_policy_version=voice_policy.get('voice_policy_version', '3'),
                 gate_digest=_digest([gate['digest'],intervals]),
@@ -620,9 +689,13 @@ def rebuild_instrumentals_v2(project, *, source_dir=None, sources=None, cache_di
                               if e.get('kind')=='strum' and e.get('note_ids')
                               and containing(sections,e['start_tick'])],result_harmony_digest=work['harmony_v2']['digest'])
     report.update(audit)
+    if enhanced:
+        report[accompaniment.KEY] = accompaniment.VERSION
     report['digest']=_digest(report)
     g[NAME]={k:deepcopy(report[k]) for k in ('version','policy','digest','gate_digest','bindings','rest_intervals',
                                            'evidence_digest')}
+    if enhanced:
+        g[NAME][accompaniment.KEY] = accompaniment.VERSION
     if audit:
         g[NAME]['pure_strum_policy_version'] = pure_strum.VERSION
     if 'technique_policy_version' in voice_policy:

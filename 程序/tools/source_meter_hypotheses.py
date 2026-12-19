@@ -99,7 +99,7 @@ def compare_meters(arrays,nominal_period,version=2):
             'candidates':metrics,'clock':clocks[order[0]],'scope':'source_three_vs_four_comparison_not_all_possible_time_signatures'}
 
 
-def apply_comparison(previous,arrays,version=2):
+def apply_comparison(previous,arrays,version=2, *, coverage_tracks=None, legacy=False):
     result=deepcopy(previous);clock=result['effective_source_clock'];comparison=compare_meters(arrays,clock['nominal_period_seconds'],version)
     result['meter_hypotheses']=comparison
     if comparison['status']!='selected':
@@ -111,6 +111,14 @@ def apply_comparison(previous,arrays,version=2):
         # Four-phase warnings cannot certify or invalidate a three-phase clock.
         # Retain them as history, then retain only shared unit/coverage issues.
         result['joint_rhythm']['legacy_four_beat_issues']=deepcopy(result['issues'])
+        if not legacy:
+            from first_generation_meter import _coverage
+            if not coverage_tracks:
+                raise ValueError('三拍覆盖检查需要原曲分轨的有序音高和起音证据')
+            old = result['coverage']
+            result['joint_rhythm']['legacy_four_beat_coverage'] = old
+            result['coverage'] = _coverage(comparison['clock']['beats'], arrays, coverage_tracks,
+                                           old['full_audio_duration_seconds'], count=3)
         issues=deepcopy(result['coverage']['issues'])
         if result['notation_level']['status']!='selected':issues.append({'kind':'joint_pulse_unit_needs_review'})
         result.update(effective_source_clock=deepcopy(comparison['clock']),issues=issues,

@@ -65,7 +65,7 @@ def _compatible_groups(beats, phase, arrays, interval, model):
             'original_first_only_f1': model['f1']}
 
 
-def _ordered_scores(beats, phase, tracks, interval):
+def _ordered_scores(beats, phase, tracks, interval, count=4):
     # 慢拍单位与两曲最小修订：新增低音与和声组的有序内容，以及鼓击整拍／半拍、强拍／反拍分工。
     details, harmony, bass, drum = {}, [], [], 0.
     activity = []
@@ -73,19 +73,21 @@ def _ordered_scores(beats, phase, tracks, interval):
         local = (track['times'] >= interval[0]) & (track['times'] < interval[1])
         threshold = max(1e-7, np.percentile(track['rms'], 85) * POLICY['minimum_source_activity'])
         active = bool(local.any() and np.percentile(track['rms'][local], 80) > threshold)
-        profiles = sequence_profile(beats, phase, track, interval)
+        profiles = sequence_profile(beats, phase, track, interval, count)
         row = {'active': active, 'half_beat_profiles': profiles}
         if role in ('bass', 'accompaniment', 'six_guitar', 'six_piano') and active:
-            changes = profiles.get('pitch_changes', [0.] * 8)
-            correlation = _correlation(changes, POLICY['harmonic_half_beat_template'])
+            changes = profiles.get('pitch_changes', [0.] * (2 * count))
+            template = [1., 0., .4, 0., .4, 0.] if count == 3 else POLICY['harmonic_half_beat_template']
+            correlation = _correlation(changes, template)
             row['ordered_harmonic_correlation'] = correlation
             (bass if role == 'bass' else harmony).append(correlation)
             activity.append(max(changes) > .03)
         if role == 'drums' and active:
             lo, hi = np.asarray(profiles['onset_low']), np.asarray(profiles['onset_high'])
             pulse = _contrast(float(np.mean(lo[::2] + hi[::2])), float(np.mean(lo[1::2] + hi[1::2])))
-            back = (_contrast(float(np.mean(hi[[2, 6]])), float(np.mean(hi[[0, 4]]))) +
-                    _contrast(float(np.mean(lo[[0, 4]])), float(np.mean(lo[[2, 6]])))) / 2
+            strong, weak = ([0], [2, 4]) if count == 3 else ([0, 4], [2, 6])
+            back = (_contrast(float(np.mean(hi[weak])), float(np.mean(hi[strong]))) +
+                    _contrast(float(np.mean(lo[strong])), float(np.mean(lo[weak])))) / 2
             # 慢拍单位与两曲最小修订：修改鼓证据合成，明确四拍脉冲不会因没有独立反拍而被稀释。
             # drum = .6 * pulse + .4 * back
             drum = pulse + .5 * (1 - abs(pulse)) * back
@@ -101,15 +103,17 @@ def _ordered_scores(beats, phase, tracks, interval):
     return {'ordered': ordered, 'drum': drum, 'source_has_changes': any(activity), 'tracks': details}
 
 
-def score_candidate_window(beats, phase, arrays, tracks, interval):
+def score_candidate_window(beats, phase, arrays, tracks, interval, count=4):
     # 慢拍单位与两曲最小修订：新增所有候选相同窗口评分，模型与原声支持分开，缺证不等于错拍。
-    model = _model_scores(beats, phase, arrays, interval)
-    groups = _compatible_groups(beats, phase, arrays, interval, model)
-    ordered = _ordered_scores(beats, phase, tracks, interval)
+    model = _model_scores(beats, phase, arrays, interval, count)
+    # Triple time has one downbeat. Do not credit beat three as a second downbeat.
+    groups = ({'group_f1': model['f1']} if count == 3 else
+              _compatible_groups(beats, phase, arrays, interval, model))
+    ordered = _ordered_scores(beats, phase, tracks, interval, count)
     w = POLICY['weights']
     model_score = float(np.sqrt(max(0., model['beat_probability'] * groups['group_f1'])))
     score = w['model'] * model_score + w['ordered'] * (.5 + .5 * ordered['ordered']) + w['drum'] * (.5 + .5 * ordered['drum'])
-    legacy_source = _source_scores(beats, phase, tracks, interval)
+    legacy_source = _source_scores(beats, phase, tracks, interval) if count == 4 else {'tracks': {}}
     # 慢拍单位与两曲最小修订：新增独立的条件首拍分数；拍单位比较允许第三拍，首拍比较仍区别第1／3拍。
     phase_source = []
     for role, row in legacy_source['tracks'].items():
@@ -122,7 +126,7 @@ def score_candidate_window(beats, phase, arrays, tracks, interval):
     if eligible and model['beat_probability'] < POLICY['minimum_mean_beat_support']:
         conflicts.append('model_pulses_weak_in_active_window')
     if eligible and groups['group_f1'] < POLICY['minimum_group_compatibility']:
-        conflicts.append('model_groups_fall_outside_first_and_third')
+        conflicts.append('model_groups_outside_triple_downbeat' if count == 3 else 'model_groups_fall_outside_first_and_third')
     if eligible and ordered['ordered'] < 0. and ordered['drum'] <= 0.:
         conflicts.append('ordered_source_events_fall_between_candidate_beats')
     return {'score': float(score), 'phase_score': float(phase_score), 'eligible': eligible,

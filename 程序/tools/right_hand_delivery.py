@@ -62,7 +62,25 @@ def deliver(editor, program, body):
             performance = Path(job['performance_project'])
             verify_performance(job, performance)
             with tempfile.TemporaryDirectory(prefix='.右手试听-', dir=folder) as temporary:
-                media = deliver_audio(performance, Path(temporary), folder.name, guitar_only=True)
+                from publish_local_right_hand import recording_policy
+                options = recording_policy(folder) if catalogued else {}
+                if catalogued:
+                    root = folder.parents[1]
+                    snapshot = json.loads((root/'全部乐谱.download.json').read_bytes())
+                    matches = [r for r in snapshot['files']
+                               if r['song'] == folder.name and r['role'] == 'vocals_audio']
+                    if matches:
+                        entry, = matches
+                        vocals = (root/entry['path']).resolve()
+                        if vocals.parent != folder.resolve() or digest(vocals) != entry['sha256']:
+                            raise ValueError('本机单人声与清单不符')
+                        frozen = Path(temporary)/'vocals.mp3'
+                        shutil.copyfile(vocals, frozen)
+                        if digest(frozen) != entry['sha256']:
+                            raise ValueError('复制期间单人声已改变，请重新保存')
+                        options['vocals_path'] = frozen
+                    job = dict(job, mastering_vocals_sha256=matches[0]['sha256'] if matches else None)
+                media = deliver_audio(performance, Path(temporary), folder.name, guitar_only=True, **options)
                 verify_performance(job, performance)
                 if digest(source) != job['source_hashes'][str(source)]:
                     raise ValueError('生成试听期间右手选法已改变，请重新保存')

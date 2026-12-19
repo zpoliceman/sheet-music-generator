@@ -508,15 +508,13 @@ def _synthesis_buffer(arrangement,vocal,sample_rate=22050,start_tick=None,end_ti
     if start_tick is not None:
         origin=clock.seconds(start_tick)
         duration=clock.seconds(clock.total_ticks if end_tick is None else end_tick)-origin
-    if arrangement.get('instrument')=='guitar' and (arrangement.get('default_pattern_actions')
-                                                     or arrangement.get('instrumental_techniques')
-                                                     or arrangement.get('selected_pattern_actions')):
+    if arrangement.get('instrument') == 'guitar':
         from guitar_pattern_performance import performance_notes
         from score_audio_delivery import guitar_buffer, performance_dynamics
         rests=arrangement.get('instrumental_arrangement_v2',{}).get('rest_intervals',arrangement.get('rest_intervals',()))
         # 网页与成品共用逐弦起音、段落和动作力度。反复展开后的段落按实际拍位读取。
         notes=performance_dynamics(arrangement,performance_notes(arrangement),
-                                   arrangement.get('pure_strum_sections', ()))
+                                   arrangement.get('playback_sections', arrangement.get('pure_strum_sections', ())))
         return guitar_buffer(notes,clock,math.ceil(duration*sample_rate),rests,sample_rate,origin),origin
     output=np.zeros(math.ceil(duration*sample_rate),dtype=np.float32)
     pedal=sorted(arrangement.get('pedal',[]),key=lambda x:(x['tick'],bool(x['value'])))
@@ -586,7 +584,7 @@ def synthesize(path,arrangement,vocal,sample_rate=22050):
             output[a:b]=0
     if rests:
         peak=float(np.max(np.abs(output))) if len(output) else 0
-    target=.88 if any(arrangement.get(k) for k in ('default_pattern_actions','selected_pattern_actions','instrumental_techniques')) else .86
+    target=.88 if arrangement.get('instrument')=='guitar' or any(arrangement.get(k) for k in ('default_pattern_actions','selected_pattern_actions','instrumental_techniques')) else .86
     normalization_gain=target/reference_peak if reference_peak>0 else 1.
     headroom_scale=min(1.,WAV_CEILING/(peak*normalization_gain)) if peak>0 else 1.
     output*=normalization_gain*headroom_scale
@@ -1582,10 +1580,23 @@ def export_all(output,shared,vocal,arrangements,preserve_piano_from=None,fold_re
         if actual!=expected:xml_check['errors'].append('musicxml_sound_or_interval_differs_from_project')
         if any(length!=clock.bar_ticks for length in xml_check['measure_lengths']):xml_check['errors'].append('musicxml_incomplete_measure')
         xml_check['valid']=not xml_check['errors']
-        write_midi(folder/'accompaniment.mid',arrangement,vocal);midi_check=validate_midi(folder/'accompaniment.mid',arrangement,vocal)
+        preview = arrangement
+        track = arrangement
+        if instrument == 'guitar':
+            from guitar_pattern_performance import performance_notes
+            from score_audio_delivery import performance_dynamics
+            sections = shared.get('sections', ())
+            preview = dict(arrangement, playback_sections=sections)
+            notes = performance_dynamics(arrangement, performance_notes(arrangement), sections)
+            track = dict(instrument='guitar', notes=[{k:v for k,v in n.items() if k != 'selection_action_id'}
+                                                    for n in notes])
+            if 'instrumental_arrangement_v2' in arrangement:
+                track['instrumental_arrangement_v2'] = arrangement['instrumental_arrangement_v2']
+        write_midi(folder/'accompaniment.mid',track,vocal)
+        midi_check=validate_midi(folder/'accompaniment.mid',arrangement,vocal)
         # 结构稳定伴奏与人声合播：修改，原代码注释保留。
         # audio=synthesize(folder/'preview.wav',arrangement,vocal);renderer=None;tab_check=None
-        audio=synthesize(folder/'preview.wav',arrangement,vocal);renderer=None;tab_check=None
+        audio=synthesize(folder/'preview.wav',preview,vocal);renderer=None;tab_check=None
         singing_meta=write_singing_preview(folder,folder/'preview.wav',voice,voice_meta) if singing else None
         if instrument=='guitar':
             row_dir=folder/'rows';row_dir.mkdir(parents=True,exist_ok=True);rows=[]

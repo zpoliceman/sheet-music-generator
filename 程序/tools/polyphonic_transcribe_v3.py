@@ -2,13 +2,14 @@
 
 Example on a GPU host with mt3-infer and pretty_midi installed:
     python tools/polyphonic_transcribe_v3.py --other other.wav \
-        --accompaniment accompaniment.wav --cache-dir data/polyphonic_v3_cache
+        --accompaniment accompaniment.wav
 
 Times in the saved tracks are relative to sample zero in the corresponding
 stem. The score pipeline applies the project's source offsets when reading.
 """
 
 import argparse
+from contextlib import contextmanager
 import gzip
 import io
 import json
@@ -120,7 +121,51 @@ def _transcribe_stems(model, pretty_midi, other_path, accompaniment_path, policy
                 side_mid_ratio=side_mid_ratio, tracks=tracks)
 
 
+def inspect_audio(paths):
+    import numpy as np
+    import soundfile as sf
+    formats = []
+    for path in paths:
+        with sf.SoundFile(path) as audio:
+            if not (8000 <= audio.samplerate <= 384000 and audio.channels in (1, 2) and len(audio)):
+                raise ValueError("分轨音频参数无效")
+            formats.append((audio.samplerate, audio.channels, len(audio)))
+            if any(not np.isfinite(block).all() for block in audio.blocks(blocksize=65536, dtype="float32")):
+                raise ValueError("分轨包含无效采样值")
+    if len(set(formats)) != 1:
+        raise ValueError("分轨长度、声道或采样率不一致")
+    rate, channels, frames = formats[0]
+    return rate, channels, round(frames / rate, 4)
+
+
+@contextmanager
+def key_lock(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_suffix(".lock")
+    if lock.is_symlink():
+        raise ValueError("非法锁文件")
+    with lock.open("a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+            import time
+            stream.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except PermissionError:
+                    time.sleep(.25)
+        else:
+            import fcntl
+            fcntl.flock(stream, fcntl.LOCK_EX)
+        yield  # Closing the descriptor releases the lock even on failure.
+
+
 def _write_cache(path, payload):
+    from polyphonic_ir_v3 import runtime_cache_dir, _shipped_digests
+    runtime_cache_dir(path.parent)
+    if path.is_symlink() or payload["key"] in _shipped_digests():
+        raise ValueError("禁止覆盖随附缓存或链接")
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as output:
         temporary = Path(output.name)
@@ -139,50 +184,43 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Extract a content-addressed v3 transcription cache.")
     parser.add_argument("--other", type=Path, required=True, help="Other stem audio")
     parser.add_argument("--accompaniment", type=Path, required=True, help="Accompaniment stem audio")
-    parser.add_argument("--cache-dir", type=Path, default=Path(__file__).resolve().parents[1] /
-                        "data" / "polyphonic_v3_cache")
-    parser.add_argument("--checkpoint", type=Path, help="Local YPTF.MoE+Multi (noPS) checkpoint")
-    parser.add_argument("--device", default="cuda", help="mt3-infer device (default: cuda)")
+    parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--device", default="cuda")
     args = parser.parse_args(argv)
-
     from instrumental_entry_gate import checked_path
-    from polyphonic_ir_v3 import cache_key, cache_policy
+    from platform_runtime import yourmt3_paths
+    from polyphonic_ir_v3 import (cache_key, cache_policy, runtime_cache_dir, load_ymt3_cache,
+                                 validate_transcription, _shipped_digests)
     from score_export import sha256
 
-    other, accompaniment = checked_path(args.other), checked_path(args.accompaniment)
-    policy = cache_policy(sha256(other), sha256(accompaniment))
+    folder = runtime_cache_dir(args.cache_dir)
+    paths = checked_path(args.other), checked_path(args.accompaniment)
+    policy = cache_policy(*map(sha256, paths))
     key = cache_key(policy)
-    path = checked_path(args.cache_dir) / f"ymt3_v1_{key}.json.gz"
-
-    if path.exists():
-        from polyphonic_ir_v3 import load_ymt3_cache
-        bindings = {name: {"sha256": policy[f"{name}_sha256"]}
-                    for name in ("other", "accompaniment")}
-        if load_ymt3_cache(bindings, path.parent) is None:
-            raise ValueError(f"Cache disappeared during validation: {path}")
-        print(path)
-        return 0
-
-    try:
-        import mt3_infer
-        import pretty_midi
-    except ImportError as exc:
-        parser.error(f"the extraction environment needs mt3-infer and pretty_midi: {exc}")
-    if args.checkpoint:
-        checkpoint = checked_path(args.checkpoint)
-    else:
-        checkpoint_folder = os.environ.get("MT3_CHECKPOINT_DIR") or ".mt3_checkpoints"
-        checked_path(Path(checkpoint_folder).expanduser())
-        checkpoint = mt3_infer.download_model("yourmt3")
-    if checkpoint is None or sha256(checkpoint) != policy["checkpoint_sha256"]:
-        raise ValueError("YourMT3+ checkpoint SHA-256 does not match the v3 cache policy")
-    model = mt3_infer.load_model("yourmt3", checkpoint_path=str(checkpoint),
-                                device=args.device, auto_download=False)
-    payload = _transcribe_stems(model, pretty_midi, other, accompaniment, policy)
-    if cache_policy(sha256(other), sha256(accompaniment)) != policy:
-        raise ValueError("A source stem changed during transcription")
-    _write_cache(path, dict(payload, key=key))
-    print(path)
+    path = folder / f"ymt3_v1_{key}.json.gz"
+    bindings = {name: dict(path=str(p), sha256=policy[name + "_sha256"])
+                for name, p in zip(("other", "accompaniment"), paths)}
+    with key_lock(path):
+        audio = inspect_audio(paths)
+        cached = load_ymt3_cache(bindings, folder)
+        if cached:
+            validate_transcription(cached, audio, shipped=cached["shipped"])
+        else:
+            checkpoint = checked_path(args.checkpoint or yourmt3_paths()[1])
+            if sha256(checkpoint) != policy["checkpoint_sha256"]:
+                raise ValueError("YourMT3+ checkpoint SHA-256 mismatch")
+            import mt3_infer
+            import pretty_midi
+            model = mt3_infer.load_model("yourmt3", checkpoint_path=str(checkpoint),
+                                         device=args.device, auto_download=False)
+            payload = _transcribe_stems(model, pretty_midi, *paths, policy)
+            validate_transcription(payload, audio)
+        if cache_policy(*map(sha256, paths)) != policy:
+            raise ValueError("A source stem changed during transcription")
+        if not cached:
+            _write_cache(path, dict(payload, key=key))
+        print(cached["cache_path"] if cached else path)
     return 0
 
 

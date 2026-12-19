@@ -92,7 +92,7 @@ def _return_fret_cost(origin, passing, final, elapsed, rate):
 
 
 def plan_positions(guitar, clock, fixed, leads, bars, *, profile=None, profile_sections=(),
-                   preserve_leads=False):
+                   preserve_leads=False, voice_policy_version="3.1"):
     """Shortest path at every attack, release and capo change; retained history crosses phrases."""
     if profile is not None:
         profile_started = perf_counter()
@@ -215,7 +215,15 @@ def plan_positions(guitar, clock, fixed, leads, bars, *, profile=None, profile_s
                 c = cost
                 if lead:
                     c += _pitch_cost(choice, old, source_pitch, previous_source)
+                    # A high phrase often needs one octave of transposition.
+                    # Prefer a reachable treble string to dropping a second octave.
+                    if voice_policy_version == "3.2" and source_pitch-choice[0] >= 24:
+                        c += .5 * ((source_pitch-choice[0])//12 - 1)
                     if same_phrase and old:
+                        delta = source_pitch - previous_source
+                        played = choice[0] - old[0]
+                        if voice_policy_version == "3.2" and 5 <= abs(delta) <= 9 and played != delta:
+                            c += 30 + 180 * (played * delta < 0)
                         c += 4*abs((choice[0]-source_pitch) - (old[0]-previous_source))/12
                     for ref,delta in prior_refs:
                         if ref in prior_pitches:
@@ -401,7 +409,8 @@ def _playable_release(t, end, s, fret, pitch, role, adjacent, guitar, positions,
 
 
 def add_texture(guitar, bars, leads, fixed, allowed, chords, positions, clock, strums, *,
-                activity=None, source_attacks=(), ringout=(), rests=(), inner_voices=()):
+                activity=None, source_attacks=(), ringout=(), rests=(), inner_voices=(),
+                bass_voice=(), enhancement=None):
     """Place the chord's bass and rotate free inner strings only where the sources support motion."""
     placed = fixed+list(leads)
     limit=min(12,guitar.get('configuration',{}).get('maximum_fret',12))
@@ -544,4 +553,170 @@ def add_texture(guitar, bars, leads, fixed, allowed, chords, positions, clock, s
                 last_string=s
             if shape:
                 motifs.setdefault(slot,chosen[0]['string'])
+    if enhancement:
+        _complete_texture(guitar, placed, fixed, slots, allowed, chords, positions, clock,
+                          strums, bass_voice, **enhancement)
     return placed
+
+def reconcile_section_handover(bar, section, placed, ceiling):
+    """只在第一拍整段无声时返回交界低音的网格终点。"""
+    t = bar['start_tick']
+    end = section['end_tick']
+    if not t < end < bar['end_tick'] or any(
+            n['start_tick'] < min(end, t + pulse(bar)[0]) and t < n['end_tick'] for n in placed):
+        return None
+    return t + (min(end, ceiling) - t) // 120 * 120
+
+
+def _bass_intent(voices, sid, chord, t, clock):
+    return any(v['section_id'] == sid and chord['start_tick'] <= x < chord['end_tick']
+               and abs(x - t) <= 90 and v['pitch_midi'] % 12 == chord['bass_pc']
+               for v in voices for x in (clock.tick(v['start_seconds']),))
+
+
+def _complete_texture(guitar, placed, fixed, slots, allowed, chords, positions, clock,
+                      strums, bass_voice, ir, gate, pure, changes):
+    from accompaniment_policy import active, locked
+    targets = {e['target_tick'] for e in guitar.get('instrumental_techniques', ())}
+    pos_ticks = [p['tick'] for p in positions]
+    fixed_ids = {n['id'] for n in fixed}
+    stops = [r['start_tick'] for key in ('rest_intervals', 'lead_opened_intervals')
+             for r in gate.get(key, ())]
+    stops.extend(gate.get('jump_ticks', ()))
+    stops.extend(r['start_tick'] for r in pure)
+    stops.extend(n['start_tick'] for n in fixed)
+    pending = []
+    # 先保留旧伴奏起音，新增音只占一个十六分。延音等全部拨弦落定后再计算。
+    for t, (bar, beat, _, on_beat, strong) in sorted(slots.items()):
+        interval, chord = containing(allowed, t), containing(chords, t)
+        if (not interval or not chord or not chord.get('frets') or chord.get('bass_pc') is None
+                or chord.get('sounding_name') in ('N.C.', 'N.C') or t in strums or t in targets):
+            continue
+        sid = interval['section_id']
+        if not active(ir, pure, gate, sid, t):
+            continue
+        section = containing(ir['sections'], t)
+        hard_end = min(bar['end_tick'], chord['end_tick'], section['end_tick'],
+                       min((x for x in stops if x > t), default=clock.total_ticks))
+        ceiling = min([hard_end, interval['end_tick']] + [r['start_tick'] for r in gate.get('ringout_intervals', ())
+                                                          if r['start_tick'] > t])
+        group = [n for n in placed if n['start_tick'] == t]
+        if any(n['id'] in fixed_ids or locked(guitar, n) for n in group):
+            continue
+        existing = next((n for n in group if n['role'] == 'bass'), None)
+        if existing:
+            # 已通过旧版尾响判定的拨弦可以越过起音窗，仍受小节线、变调夹和后续拨弦约束。
+            tail = containing(gate.get('ringout_intervals', ()), interval['end_tick'])
+            if tail and tail['section_id'] == sid and existing['end_tick'] > interval['end_tick']:
+                # 仅已验过的尾音可跨线。旧规划已核对连续和弦，跳转处必须重新拨弦。
+                ceiling = min(existing['end_tick'], tail['end_tick'], section['end_tick'],
+                              min((x for x in stops if x > t), default=clock.total_ticks))
+            pending.append((existing, ceiling, bar))
+            continue
+        if not (strong or on_beat) or ceiling < t + 120:
+            continue
+        if any(n['role'] == 'bass' and n['start_tick'] < t < n['end_tick'] for n in placed):
+            continue
+        if not strong and (group or any(n['start_tick'] < t < n['end_tick'] for n in placed)):
+            continue
+        if any(n.get('role') == 'harmony' for n in group):
+            continue
+        # 保留已确认的尾音呼吸和可能的单起音技巧。
+        if any(r['start_tick'] == interval['end_tick'] and r['end_tick']-r['start_tick'] >= beat
+               and r['start_tick']-t <= beat for r in gate.get('ringout_intervals', ())):
+            continue
+        if group and any(n.get('role') == 'instrumental_melody' and n['end_tick'] == t
+                         and n['string'] == group[0]['string'] for n in placed):
+            continue
+        if t == bar['start_tick'] and section['end_tick'] < bar['end_tick']:
+            ceiling = reconcile_section_handover(bar, section, placed, ceiling)
+            if not ceiling or ceiling < t + 120:
+                continue
+        cap = capo_at(guitar, t)
+        frets = sorted(((int(s), f) for s, f in chord['frets'].items()
+                        if 0 <= f <= min(12, guitar.get('configuration', {}).get('maximum_fret', 12))), reverse=True)
+        root = next((s for s, f in frets if (TUNING[s]+cap+f) % 12 == chord['bass_pc']), None)
+        if root is None:
+            continue
+        want_bass = strong or _bass_intent(bass_voice, sid, chord, t, clock)
+        options = []
+        for s, f in frets:
+            pitch = TUNING[s]+cap+f
+            bass = pitch % 12 == chord['bass_pc'] and s >= 4
+            handover = bar['start_tick'] == t and section['end_tick'] < bar['end_tick']
+            if not bass and (s >= root or want_bass and group or handover):
+                continue
+            role = 'bass' if bass else 'harmony'
+            if any(n['role'] == 'instrumental_melody' and n['start_tick'] <= t < n['end_tick']
+                   and pitch >= n['pitch_midi'] for n in placed):
+                continue
+            end = _playable_release(t, min(t+240, ceiling), s, f, pitch, role, placed,
+                                    guitar, positions, pos_ticks)
+            if end >= t+120:
+                options.append(dict(id=f'inst33_{t}', start_tick=t, end_tick=t+120 if bass else end,
+                                    string=s, fret=f, pitch_midi=pitch, role=role, velocity=78 if bass else 56,
+                                    section=section['kind'], chord_id=chord['chord_id'],
+                                    source_attack_seconds=clock.seconds(t), source='instrumental_arrangement_v2',
+                                    instrumental_arrangement_v2=True))
+        if options:
+            options.sort(key=lambda n: ((n['role']=='bass') != want_bass, abs(n['string']-root)))
+            note = options[0]
+            placed.append(note)
+            change = changes.setdefault(bar['start_tick'], dict(end=bar['end_tick'], old={}, new={}))
+            change['new'][note['id']] = (strong, options[1:])
+            if note['role'] == 'bass':
+                pending.append((note, ceiling, bar))
+    for note, limit, bar in pending:
+        t = note['start_tick']
+        # 后续实际采用的低音、同弦拨弦或换把都可能提前结束延音。
+        adjacent = [n for n in placed if n is not note and n['start_tick'] < limit and n['end_tick'] > t]
+        limit = min([limit] + [n['start_tick'] for n in adjacent if n['role']=='bass' and n['start_tick']>t])
+        end = _playable_release(t, limit, note['string'], note['fret'], note['pitch_midi'],
+                                'bass', adjacent, guitar, positions, pos_ticks)
+        if end > bar['end_tick']:
+            note['verified_ringout'] = True
+        if end >= t+120 and end != note['end_tick']:
+            change = changes.setdefault(bar['start_tick'], dict(end=bar['end_tick'], old={}, new={}))
+            change['old'][note['id']] = note['end_tick']
+            note['end_tick'] = end
+
+
+def solve_texture(guitar, vocal, generated, changes, solve):
+    """发生冲突时只处理相关小节。每次都从头验算连续按弦。"""
+    import re
+    while True:
+        try:
+            solve(guitar, vocal, scopes=generated & {n['id'] for n in guitar['notes']})
+            return
+        except ValueError as exc:
+            match = re.search(r'(\d+)$', str(exc))
+            if not match or not changes:
+                raise
+            tick = int(match[1])
+            start = next((a for a, row in changes.items() if a <= tick < row['end']), None)
+            if start is None:
+                raise
+        change = changes[start]
+        new, old = change['new'], change['old']
+        notes = guitar['notes']
+        local = sorted((n for n in notes if n['id'] in old or n['id'] in new),
+                       key=lambda n: abs(n['start_tick']-tick))
+        held = next((n for n in local if n['id'] in old and n['start_tick'] <= tick < n['end_tick']
+                     and n['end_tick'] > old[n['id']]), None)
+        if held:
+            held['end_tick'] = old.pop(held['id'])
+            continue
+        other = next((n for n in local if n['id'] in new and new[n['id']][1]), None)
+        if other:
+            other.update(new[other['id']][1].pop(0))
+            continue
+        weak = [n for n in local if n['id'] in new and not new[n['id']][0]]
+        if weak:
+            notes.remove(min(weak, key=lambda n: n['velocity']))
+            continue
+        for n in local:
+            if n['id'] in new:
+                notes.remove(n)
+            else:
+                n['end_tick'] = old[n['id']]
+        del changes[start]

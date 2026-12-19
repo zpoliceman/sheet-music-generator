@@ -192,7 +192,7 @@ class Operation:
         log.parent.mkdir(parents=True, exist_ok=True)
         self.update(self.state['message'], log_path=str(log))
         with log.open('w', encoding='utf-8') as stream:
-            child = subprocess.Popen([str(a) for a in arguments], cwd=ROOT, env=environment(),
+            child = subprocess.Popen([str(a) for a in arguments], cwd=ROOT, env={**environment(), **getattr(self, "transcription_env", {})},
                                      stdout=stream, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
             try:
                 while child.poll() is None:
@@ -390,6 +390,88 @@ def generate(op):
             raise
 
 
+def prepare_transcription(op, demucs, reports):
+    from platform_runtime import yourmt3_paths
+    from instrumental_entry_gate import checked_path
+    from polyphonic_ir_v3 import CKPT_SHA256, load_ymt3_cache, runtime_cache_dir, validate_transcription
+    from polyphonic_transcribe_v3 import inspect_audio
+
+    policy = op.request.get('ymt3_policy', 'auto')
+    if policy not in ('off', 'required', 'auto'):
+        raise ValueError('未知转录策略')
+    start = time.monotonic()
+    report = dict(policy=policy, voice_policy_version='3.2', cache_hit=False, cache_path=None,
+                  cache_sha256=None, checkpoint_sha256=None, note_counts={}, actual_backend=None,
+                  downgrade_reason=None)
+    output = reports / 'polyphonic_transcription_report.json'
+    op.transcription_env = {'SMG_YOURMT3_POLICY': policy}
+    try:
+        if policy == 'off':
+            return report
+        python, checkpoint, folder = yourmt3_paths()
+        folder = runtime_cache_dir(folder)
+        files = read(demucs)['checks']['demucs_short_inference']['outputs']
+        stems = {name: checked_path(files[name]) for name in ('other', 'accompaniment')}
+        binding = {k: dict(path=str(p), sha256=sha(p)) for k,p in stems.items()}
+        report.update(stems=binding, interpreter=str(python), checkpoint=str(checkpoint))
+        audio = inspect_audio(stems.values())
+        cached = load_ymt3_cache(binding, folder)
+        report['cache_hit'] = cached is not None
+        if not cached:
+            if checkpoint.is_file() and sha(checkpoint) != CKPT_SHA256:
+                raise ValueError('YourMT3+ 模型摘要冲突')
+            if not python.is_file() or not checkpoint.is_file():
+                if policy == 'required':
+                    raise FileNotFoundError('缺少 YourMT3+ 解释器或模型')
+                report.update(downgrade_reason='缺少独立解释器或模型，自动草稿待复核', review_required=True)
+                op.transcription_env['SMG_YOURMT3_POLICY'] = 'off'
+            else:
+                op.command([python, '-B', ROOT/'tools/polyphonic_transcribe_v3.py',
+                            '--other', stems['other'], '--accompaniment', stems['accompaniment'],
+                            '--checkpoint', checkpoint, '--cache-dir', folder], reports/'07_yourmt3.log')
+                cached = load_ymt3_cache(binding, folder)
+                if not cached:
+                    raise ValueError('独立转录缺少有效输出')
+        if cached:
+            validate_transcription(cached, audio, shipped=cached["shipped"])
+            report.update(cache_path=cached['cache_path'], cache_sha256=cached['cache_sha256'],
+                          checkpoint_sha256=cached['binding']['checkpoint_sha256'],
+                          note_counts={v:len(notes) for v,notes in cached['tracks'].items()})
+            op.transcription_env.update(SMG_YOURMT3_CACHE_DIR=str(folder),
+                                        SMG_YOURMT3_EXPECTED=cached['cache_sha256'])
+        if any(sha(p) != binding[k]['sha256'] for k,p in stems.items()):
+            raise ValueError('转录期间分轨发生变化')
+        return report
+    except Exception as exc:
+        report['error'] = str(exc)
+        raise
+    finally:
+        report['elapsed_seconds'] = round(time.monotonic()-start, 3)
+        write(output, report)
+
+
+def verify_transcription(project, report, reports):
+    data = read(project)
+    evidence = data.get('instrumental_arrangement_v2', {}).get('replay', {}).get('evidence', {})
+    ir = evidence.get('melody', {}).get('polyphonic_ir', {})
+    backend = ir.get('source_backend', 'legacy')
+    report['actual_backend'] = backend
+    write(reports/'polyphonic_transcription_report.json', report)
+    if evidence and evidence.get('voice_policy_version') != '3.2':
+        raise ValueError('候选工程声部策略过期')
+    if report['cache_sha256'] or report['policy'] == 'required':
+        if (backend != 'polyphonic_v3_ymt3' or ir.get('voice_policy_version') != '3.2'
+                or not report['cache_sha256'] or ir.get('cache_sha256') != report['cache_sha256']):
+            raise ValueError('实际转录后端、策略或缓存摘要不匹配')
+    elif backend == 'polyphonic_v3_ymt3':
+        raise ValueError('关闭转录时仍使用了 YourMT3+')
+    for name, binding in report.get('stems', {}).items():
+        if (sha(Path(binding['path'])) != binding['sha256'] or
+                data['shared_analysis']['input_binding']['sources'][name]['sha256'] != binding['sha256']):
+            raise ValueError('工程与转录分轨不匹配')
+
+
+
 def finish_generation(op, path, task, folder, reports, analysis, phonemes, mixed, demucs):
     vocal = folder / 'melody'
     reused_melody=False
@@ -411,15 +493,17 @@ def finish_generation(op, path, task, folder, reports, analysis, phonemes, mixed
     task['melody_preview'] = op.result['melody_preview'] = str(vocal / 'jianpu.html')
     write(path, task)
     op.update('7/7 分析和弦，生成吉他伴奏及完整试听', 78)
+    report = getattr(op, 'prepared_report', None) or prepare_transcription(op, demucs, reports)
     delivery = folder / 'score'
     arguments=['--vocal-project', vocal / 'project.json', '--demucs-report', demucs, '--analysis-dir', folder / 'arrangement', '--output', delivery, '--guitar-only', '--export-vocal', '--defer-vocal-prototype', '--review-draft']
     if op.request.get('reuse_same_task_observations'):
-        decision=path.parent/'arrangement/first_source_meter/source_content/joint_rhythm/decision.json'
+        decision=Path(op.request['first_source_decision']).resolve(strict=True) if op.request.get('first_source_decision') else path.parent/'arrangement/first_source_meter/source_content/joint_rhythm/decision.json'
         if decision.is_file():arguments += ['--first-source-decision',decision]
     op.script('generate_accompaniment.py', arguments, reports / '07_accompaniment.log')
     project = delivery / 'project.json'
     if not project.is_file() or not (delivery / 'guitar/repeat_plan.json').is_file():
         raise ValueError('生成程序没有产出完整吉他工程，不能报告为成功。')
+    verify_transcription(project, report, reports)
     task['candidate_project_path'] = str(project)
     write(path, task)
     op.contract(reports, check_delivery, delivery)
@@ -437,7 +521,7 @@ def complete_generation(op, path, task, project):
         task['melody_preview'] = op.result['melody_preview'] = str(final_melody)
     task.pop('error', None)
     write(path, task)
-    text_folder = publish_song_files(WORKSPACE, task, project)
+    text_folder = (project.parent if op.request.get('stage_v3') else publish_song_files(WORKSPACE, task, project))
     op.result.update(project_path=str(project), versions=versions(path), text_folder=str(text_folder))
     capo_review = next((issue for issue in read(project).get('automatic_draft',{}).get('issues',[])
                         if issue.get('stage') == 'guitar_capo_choice'), None)
@@ -518,8 +602,13 @@ def resume(op):
             op.contract(new_reports, check_separation, demucs, mixed)
             op.contract(new_reports, check_analysis, analysis, source)
             op.contract(new_reports, check_lyrics, phonemes, analysis)
+            op.prepared_report = prepare_transcription(op, demucs, new_reports)
             if candidate.is_file() and not rearrange:
                 try:
+                    prior = read(candidate.parent.parent/'reports/polyphonic_transcription_report.json')
+                    if prior['policy'] != op.prepared_report['policy'] or prior['voice_policy_version'] != '3.2':
+                        raise ValueError('旧候选策略不同')
+                    verify_transcription(candidate, op.prepared_report, new_reports)
                     final_check = check_delivery(candidate.parent, check_cancel=op.check_cancel)
                     bound = read(candidate)['shared_analysis']['input_binding']
                     check_melody(bound['vocal_project'], analysis, phonemes, mixed, check_cancel=op.check_cancel)
@@ -614,6 +703,7 @@ def export(op, path, project=None):
     if layout_only is None:
         layout_only = (project.parent/'guitar/repeat_plan.json').is_file() or bool(read(project).get('guitar_performance_edition'))
     op.command([WEB_PYTHON, '-B', '-X', 'utf8', ROOT / 'desktop/print_score.py', '--source', project,
+                *(['--full-recording'] if op.request.get('stage_v3') is True else []),
                 *(['--skip-audio'] if kind == 'jpg' else []), '--output', scratch / 'files',
                 *(['--layout-only'] if layout_only else []),
                 *(['--saved-layout', Path(op.request['saved_layout'])] if op.request.get('saved_layout') else [])], log)
@@ -624,6 +714,7 @@ def export(op, path, project=None):
     target = destination / (title + '_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + uuid.uuid4().hex[:4])
     # Publish the folder only after every requested file has been copied and read back.
     # Creating the temporary folder on the destination volume allows a single rename.
+    stage_v3 = op.request.get('stage_v3') is True
     roles = {}
     with tempfile.TemporaryDirectory(prefix='.弦页导出-', dir=destination) as work:
         stage = Path(work) / '曲谱'
@@ -646,6 +737,35 @@ def export(op, path, project=None):
                 roles[role] = target / relative
         if kind != 'jpg' and roles and roles.keys() != ROLE_SUFFIXES.keys():
             raise ValueError('正式导出缺少七件套成品。')
+        if stage_v3:
+            if roles.keys() != ROLE_SUFFIXES.keys():
+                raise ValueError('暂存 v3 新曲需要完整七件套。')
+            # Keep the exact performance and measure route used for the PDF and MIDI.
+            proof = scratch / 'files/吉他伴奏谱/verification.json'
+            played = Path(read(proof)['performance_project']).resolve(strict=True)
+            if played.name != 'project.json' or not played.is_relative_to(scratch.resolve()):
+                raise ValueError('实印工程位于本次导出目录之外。')
+            prepared = stage / 'prepared'
+            (prepared / 'guitar').mkdir(parents=True)
+            for name in ('project.json', 'guitar/repeat_plan.json'):
+                shutil.copy2(played.parent / name, prepared / name)
+            for check in (proof, proof.parent / '实印边界.json'):
+                if check.is_file():
+                    shutil.copy2(check, prepared / check.name)
+            coordinates = {}
+            for part,subdir in (('guitar','吉他伴奏谱'),('vocal','简谱')):
+                name = 'follow_'+part+'.json'
+                source = scratch/'files'/subdir/name
+                if not source.exists() and not verified.get('full_recording'):
+                    continue  # Legacy print bundles have neither coordinate file.
+                coordinates[name] = sha(source)
+                shutil.copy2(source,stage/name)
+                if sha(stage/name)!=coordinates[name]:
+                    raise ValueError('跟谱坐标暂存失败 '+name)
+            if len(coordinates)==1:
+                raise ValueError('跟谱坐标缺少对应分谱')
+            write(stage / 'desktop_export.json', dict(verified, follow_hashes=coordinates, performance_sha256=sha(played),
+                  route_sha256=sha(played.parent / 'guitar/repeat_plan.json')))
         from listening_clock_queue import pending
         reviewed_project = read(project)
         vocal = reviewed_project.get('accepted_vocal_project')
@@ -659,14 +779,19 @@ def export(op, path, project=None):
     pdfs = [(target / f['path'], verified['guitar' if f.get('role') == 'guitar_pdf'
              or (not f.get('role') and '吉他' in Path(f['path']).name) else 'vocal']['pages'])
             for f in verified['files'] if f['kind'] == 'pdf' and kind != 'jpg']
-    if pdfs and sys.platform.startswith('linux'):
+    if stage_v3:
+        op.result['staged_v3'] = str(target / 'desktop_export.json')
+    elif pdfs and sys.platform.startswith('linux'):
         from pdf_delivery import publish
         song = song_name(local_path(task['inputs']['audio']), WORKSPACE)
         publish(WORKSPACE, song, target, roles, page_counts=dict(pdfs))
     task['last_export'] = str(target)
     write(path, task)
     op.result.update(export_folder=str(target), project_path=str(project), task_path=str(path), title=task['title'])
-    remember_version(op, task, project, target, pdfs, kind)
+    # The desktop version index also refreshes the home page. A staged song
+    # must stay private until publish_new_v3 installs all three pages.
+    if not stage_v3:
+        remember_version(op, task, project, target, pdfs, kind)
     if scratch.resolve() == scratch and scratch.parent == ROOT/'HTML/runtime/desktop_exports':
         try:
             recycle(scratch)

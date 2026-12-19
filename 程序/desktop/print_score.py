@@ -125,6 +125,8 @@ def vocal_pdf(source, output, prepared):
             (output/'简谱_打印预览.html').write_text(rendered_html,encoding='utf-8')
             if errors or any(row['bottom'] > row['footer'] + .5 or row['overflow'] > 1 for row in bounds):
                 raise ValueError('简谱版面超出纸张：' + str(bounds))
+            from score_follow_capture import capture
+            capture(page, output, 'vocal')
             page.pdf(path=str(pdf), prefer_css_page_size=True, print_background=True, tagged=True)
         finally:
             browser.close()
@@ -177,6 +179,7 @@ def vocal_pdf(source, output, prepared):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
+    parser.add_argument('--full-recording', action='store_true')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--layout-only', action='store_true', help='沿用已确认的演奏，检查完整乐句的印刷反复')
     parser.add_argument('--saved-layout', type=Path)
@@ -243,7 +246,8 @@ def main():
         label = safe_title(read(vocal_source / 'source.json')['title'])
         command([MODEL_PYTHON, '-B', '-X', 'utf8', ROOT / 'tools/score_audio_delivery.py',
                  '--project', performance_source, '--output', output, '--label', label,
-                 '--source-root', original, *(['--skip-originals'] if args.skip_originals else [])])
+                 '--source-root', original, *(['--full-recording'] if args.full_recording else []),
+                 *(['--skip-originals'] if args.skip_originals else [])])
         for role in ROLE_SUFFIXES:
             if role in PDF_ROLES or (args.skip_originals and role not in ('guitar_midi', 'guitar_audio')):
                 continue
@@ -265,6 +269,8 @@ def main():
             item['role'] = roles[path]
         files.append(item)
     report = {'passed': True, 'source': str(source), 'source_sha256': original_sha, 'guitar': {'pages': guitar['pages'], 'layout': guitar['layout_id']}, 'vocal': vocal, 'reference_tempo': tempo_checks, 'files': files}
+    if args.full_recording:
+        report['full_recording'] = True
     (output / 'desktop_export.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(json.dumps({'passed': True, 'guitar_pages': guitar['pages'], 'vocal_pages': vocal['pages']}, ensure_ascii=False))
 

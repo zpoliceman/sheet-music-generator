@@ -82,21 +82,24 @@ def cycle_counterfactual(candidate, tracks, windows):
             'opposing_first_role_windows': sum(row['third_role_supported'] for row in rows)}
 
 
-def _coverage(beats, arrays, tracks, duration):
+def _coverage(beats, arrays, tracks, duration, count=4):
     # 首次生成自动拍轴交接：新增独立覆盖，尾窗取足上下文，但末端未观察范围仍单独阻止通过。
     first, last = beats[0]['seconds'], beats[-1]['seconds']
     period = float(np.median(np.diff([b['seconds'] for b in beats])))
     windows, issues = [], []
     for start in np.arange(0., duration, SELECTION_POLICY['window_seconds']):
         end = min(duration, float(start) + SELECTION_POLICY['window_seconds'])
-        context_start = max(0., min(float(start), end - (SELECTION_POLICY['minimum_bars_per_window'] + 1) * 4 * period))
-        row = score_candidate_window(beats, 0, arrays, tracks, (context_start, end))
+        context_start = max(0., min(float(start), end - (SELECTION_POLICY['minimum_bars_per_window'] + 1) * count * period))
+        row = score_candidate_window(beats, 0, arrays, tracks, (context_start, end), count=count)
         reasons = list(row['conflicts'])
         if not row['eligible']:
             reasons.append('source_activity_or_observed_bars_insufficient')
         windows.append({'start_seconds': float(start), 'end_seconds': end, 'context_start_seconds': context_start,
                         'observed_bars': row['model']['bar_count'], 'model': row['model'],
                         'source_has_changes': row['ordered_source']['source_has_changes'], 'issues': reasons})
+        if count == 3:
+            windows[-1].update(group_f1=row['model_group_compatibility']['group_f1'],
+                               ordered=row['ordered_source']['ordered'], drum=row['ordered_source']['drum'])
         if reasons:
             issues.append({'kind': 'source_window_unresolved', 'start_seconds': float(start),
                            'end_seconds': end, 'reasons': reasons})

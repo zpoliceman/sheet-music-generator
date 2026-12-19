@@ -12,7 +12,7 @@ from instrumental_entry_gate import _reopen_verified_leads, checked_path
 from instrumental_onset_grid import nearest_onset_slot
 from polyphonic_ir_v3 import (
     MELODIC_FAMILIES, NON_PITCHED_FAMILIES, PAD_FAMILIES, PolyphonicNoteEvent, StereoAnalyzer,
-    basic_pitch_available, build_clean_events, in_intervals, load_ymt3_cache,
+    independent_octave, basic_pitch_available, build_clean_events, in_intervals, load_ymt3_cache,
     is_percussive_artifact, run_stereo_bp_section, song_observations,
 )
 
@@ -145,7 +145,268 @@ def _repeated_inner_line(groups, inner, bars, clock):
     return matched
 
 
-def _voice_score(note, group, preferred_family, inner, strong_other, repeated):
+def _level(n):
+    return max(n.get("e_l", 0.), n.get("e_r", 0.))
+
+
+def _pad_solos(notes):
+    pads = [n for n in notes if n["family"] in PAD_FAMILIES]
+    anchors = [n for n in notes if n["family"] in MELODIC_FAMILIES and _consensus_anchor(n)
+               and n["rel_e"] >= .45 and n["rise_dom"] >= .4]
+    result = set()
+    for n in pads:
+        if (n["family"] not in {"strings_ensemble","organ"} or n.get("acoustic_source") != "other"
+                or n.get("drum_band_share") is None or n["drum_band_share"] >= .45
+                or n["rel_e"] < .55 or n["rise_dom"] < .65 or _other_votes(n) < 2):
+            continue
+        if any(m["pitch"] != n["pitch"] and min(m["end"],n["end"])-max(m["start"],n["start"]) >= .14
+               for m in pads):
+            continue
+        near = [a for a in anchors if abs(a["start"]-n["start"]) <= 1.25]
+        if not near or any(abs(a["start"]-n["start"]) <= .1 for a in near):
+            continue
+        if any(a["family"] == "piano" and a["start"] < n["start"] < a["end"]-.1 for a in near):
+            continue
+        if (any(abs(a["pitch"]-n["pitch"]) <= 5 for a in near)
+                or min(abs(a["start"]-n["start"]) for a in near) > .45):
+            result.add(id(n))
+    return result
+
+
+def _foreground_support(groups, bars, clock):
+    # Only reduce a register penalty when the softer top belongs to a pattern
+    # or the stronger lower voice can be followed on both sides of this onset.
+    patterns = defaultdict(set)
+    slots = {}
+    if bars and clock:
+        starts = [b["start_tick"] for b in bars]
+        for group in groups:
+            tick = clock.tick(group[0]["start"])
+            i = bisect_right(starts, tick) - 1
+            if i >= 0:
+                slot = (bars[i]["end_tick"]-starts[i], round((tick-starts[i])/120), group[0]["pitch"])
+                patterns[slot].add(i)
+                slots[id(group)] = slot
+    guitar_line = sum(n["family"]=="guitar" for g in groups for n in g) >= .65*sum(map(len,groups))
+    supported = set()
+    for i, group in enumerate(groups):
+        high = group[0]
+        if (len(high["views"]) >= 4 and high["rise_dom"] >= .55
+                or guitar_line and high["family"] == "guitar" and len(high["views"]) >= 2):
+            # Plucked upper strings often share the exact rhythm of the thumb.
+            continue
+        for n in group[1:]:
+            if (high["pitch"]-n["pitch"] < 7 or _other_votes(n) < 2 or n["rel_e"] < .6
+                    or _level(high) >= .52*_level(n) or high["rel_e"] >= .55*n["rel_e"]):
+                continue
+            def near(g):
+                return any(m["family"] in MELODIC_FAMILIES and _consensus_anchor(m)
+                           and (not guitar_line or m["pitch"] >= max(x["pitch"] for x in g)-5)
+                           and abs(m["pitch"]-n["pitch"]) <= 5 and abs(m["start"]-n["start"]) <= 1.
+                           for m in g)
+            if (len(patterns.get(slots.get(id(group)), ())) >= 2 or
+                    any(map(near,groups[max(0,i-3):i])) and any(map(near,groups[i+1:i+4]))):
+                supported.add(id(n))
+    return supported
+
+
+def _residual(spec, pitch, seconds):
+    frames = spec._bounds(seconds-.025, seconds+.075)
+    return float(np.median(np.maximum(spec.bandL[frames,pitch-21], spec.bandR[frames,pitch-21])))
+
+
+def _single_attack(note, verified=True):
+    """One view needs a physical attack, even inside an open onset interval."""
+    return len(note["views"]) != 1 or (verified and note["rise_dom"] >= .30)
+
+
+def _carry_release(events, spec):
+    """An unverified unison can extend a sounding note without starting a new one."""
+    last = {}
+    for n in sorted(events, key=lambda n:n["start"]):
+        if n["family"] not in MELODIC_FAMILIES:
+            continue
+        pitch = n["pitch"]
+        if _single_attack(n):
+            last[pitch] = n
+        elif pitch in last:
+            prev = last[pitch]
+            if (n["rise_dom"] < .08 and n["start"] <= prev["end"]+.16
+                    and n["start"]-prev["start"] <= .8
+                    and not any(spec.has_local_reattack(n["start"], pitch, ch) for ch in (None,"L","R"))
+                    and not spec.has_restrike(pitch, prev["start"], n["start"], None)):
+                prev["end"] = max(prev["end"], n["end"])
+
+
+def _reject_spikes(lead, inner, zones):
+    # Judge both sides against the unchanged line. Opposite consecutive
+    # spikes would otherwise hide each other after deleting the first one.
+    line = sorted(lead, key=lambda n:n["start"])
+    keep = []
+    for i, n in enumerate(line):
+        if (0 < i < len(line)-1 and len(n["views"]) == 1
+                and n["end"]-n["start"] <= .20 + 1.e-6):
+            left, right = line[i-1], line[i+1]
+            up = n["pitch"]-left["pitch"]
+            down = right["pitch"]-n["pitch"]
+            if (up*down < 0 and min(abs(up),abs(down)) >= 9
+                    and max(n["start"]-left["start"], right["start"]-n["start"]) < .80
+                    and any(z["start_seconds"] <= left["start"] and right["start"] < z["end_seconds"]
+                            for z in zones)):
+                inner.append(n)
+                continue
+        keep.append(n)
+    return keep
+
+
+def _sustain(previous, group, spec, following=()):
+    if not previous or not hasattr(spec,"bandL") or not 21 <= previous["pitch"] <= 108:
+        return 0.
+    t = group[0]["start"]
+    if previous["end"] < t - .15 or t - previous["start"] > 2.5:
+        return 0.
+    old = _residual(spec, previous["pitch"], t)
+    new = max((_residual(spec,n["pitch"],t) for n in group if 21 <= n["pitch"] <= 108),default=0.)
+    top = max(group, key=lambda n:n["pitch"])
+    # An ascending or descending figure is positive evidence for the new
+    # register. Even quiet plucked notes can form a clear run over a bass.
+    nxt = max(following, key=lambda n:n["pitch"], default=None)
+    moving = (nxt and 0 < abs(nxt["pitch"]-top["pitch"]) <= 5
+              and nxt["rise_dom"] >= .45 and nxt["start"]-top["start"] <= .55)
+    if (top["pitch"] > previous["pitch"] and top["rise_dom"] >= .45
+            and top["family"] == "guitar" and (moving or len(top["views"]) >= 4
+                or len(top["views"]) >= 3 and top["pitch"]-previous["pitch"] <= 5
+                or previous["family"] == "guitar" and t-previous["start"] < .09)):
+        return 0.
+    if top["pitch"] <= previous["pitch"]-9:
+        # A separate bass rhythm may be louder than the treble melody.
+        # Retain its register when a continuing tone is still audible.
+        if previous["end"] <= t+.07:
+            return 0.
+        if (old < .0001 or (moving and len(top["views"]) >= 3 and top["rise_dom"] >= .45
+                            and old < .10*_level(previous) and new > 2*old)):
+            return 0.
+        if (moving and nxt["pitch"] > top["pitch"] and len(top["views"]) >= 3
+                and top["rise_dom"] >= .8 and top["rel_e"] >= .85 and new > old):
+            return 0.
+        balance = old / max(old+new, .0001)
+        decay = min(1.,old / max(.0001,_level(previous)))
+        # Softly favour the previous register over the bass, with a
+        # continuous fade-out as the preceding note approaches the noise floor.
+        return max(0., min(.18, .42*balance + .55*decay - .07))
+    if old < .001 or old < .19*_level(previous):
+        return 0.
+    if any(n["pitch"] == previous["pitch"] and n["rise_dom"] >= .25 for n in group):
+        return 0.
+    # A multi-view moving attack must win even over the preceding resonance.
+    if any(len(n["views"]) >= 4 and n["rise_dom"] >= .25 and n["rel_e"] >= .25
+           for n in group):
+        return 0.
+    # Compare the high ornament itself with the decaying main pitch,
+    # without using a weak neighbouring chord tone as its level.
+    if (top["pitch"]-previous["pitch"] >= 12 and previous["end"] > t+.07
+            and previous["rel_e"] >= .65 and len(previous["views"]) >= 2
+            and all(n["rel_e"] < .40 for n in group) and top["pitch"] <= 108
+            and old > 1.4*_residual(spec,top["pitch"],t) and following
+            and max(n["pitch"] for n in following) <= top["pitch"]-7):
+        return .30
+    upper = [n for n in group if n["pitch"] >= previous["pitch"]+3]
+    if upper and all(n in upper or n["pitch"] <= previous["pitch"]-9 for n in group):
+        high = max((_residual(spec,n["pitch"],t) for n in upper if n["pitch"] <= 108), default=new)
+        if old > 1.6*high and max(n["rel_e"] for n in upper) < .5 and len(previous["views"]) >= 2:
+            return .23
+    if (min(n["pitch"] for n in group) >= previous["pitch"]+7
+            and len(previous["views"]) >= 2 and old >= .38*_level(previous)
+            and old > new * (1.22 if any(len(n["views"]) >= 3 for n in group) else .94)):
+        return .22
+    if (any(n["rel_e"] > .55 or len(n["views"]) >= 3 for n in group)
+            or min(abs(n["pitch"]-previous["pitch"]) for n in group) < 6):
+        return 0.
+    return min(.26, max(0., .52*(old/max(.001,new)-1.4)))
+
+
+def _merge_echoes(notes, spec):
+    kept = []
+    for n in sorted(notes,key=lambda n:n["start"]):
+        prev = kept[-1] if kept else None
+        if (prev and n["pitch"] == prev["pitch"] and n["rise_dom"] < .08
+                and (len(n["views"]) == 1 or n["start"]-prev["start"] >= .26)
+                and not (n["family"] == "guitar" and n["start"]-prev["start"] < .28)
+                and n["start"] <= prev["end"]+.16 and n["start"]-prev["start"] <= .8
+                and not any(spec.has_local_reattack(n["start"],n["pitch"],ch) for ch in (None,"L","R"))
+                and not spec.has_restrike(n["pitch"],prev["start"],n["start"],None)):
+            kept[-1] = dict(prev,end=max(prev["end"],n["end"]))
+        else:
+            kept.append(n)
+    return kept
+
+
+
+def _acoustic_fill(lead, spec, clock, section, zones, bars, gate):
+    if len(lead) < 3 or not bars or spec.acoustic_source != "other":
+        return []
+    line = sorted(lead, key=lambda n:n["start"])
+    added = []
+    for i, prev in enumerate(line):
+        tail = i+1 == len(line)
+        stop = section["end_seconds"] if tail else line[i+1]["start"]
+        begin = prev["start"]
+        if (stop-begin < .32 or not 26 <= prev["pitch"] <= 103
+                or not tail and clock.tick(stop)-clock.tick(prev["end"]) < 720):
+            continue
+        # Compare local spectral flux with the old fundamental at the same time.
+        choices = []
+        for pitch in range(prev["pitch"]-5,prev["pitch"]+6):
+            if pitch == prev["pitch"]:
+                continue
+            pos = pitch-21
+            y = np.maximum(spec.bandL[:,pos], spec.bandR[:,pos])
+            lo = max(3, spec._bounds(max(begin+.25,prev["end"]-.06),stop-.12).start)
+            hi = min(len(y)-4, spec._bounds(begin,stop-.12).stop)
+            if hi <= lo:
+                continue
+            flux = y[lo+3:hi+3]-y[lo-3:hi-3]
+            for j in np.flatnonzero((flux >= .006) & (flux >= np.roll(flux,1)) & (flux >= np.roll(flux,-1))):
+                t = float(spec.times[lo+j]) - .035
+                if t >= stop-.12 or t-begin > (1.5 if tail else 2.5):
+                    continue
+                zone = next((z for z in zones if z["start_seconds"] <= t < z["end_seconds"]),None)
+                end = min(stop,zone["end_seconds"],t+1.) if zone else t
+                if clock.tick(end)-clock.tick(t)<120:
+                    continue
+                if any(v.get("lyric_index") is not None and v["start_tick"] < clock.tick(end)
+                       and clock.tick(t) < v["end_tick"] for v in clock.project.get("quantized_notes",())):
+                    continue
+                # Adjacent semitone bands share FFT bins. Resolve the sustained
+                # local peak with a longer window before assigning the pitch.
+                sample = int((t+.05-spec.t0)*spec.sr)
+                segment = spec.y[sample:sample+int(.17*spec.sr)]
+                if len(segment) < .09*spec.sr:
+                    continue
+                size = 1 << (len(segment).bit_length()+2)
+                mag = np.abs(np.fft.rfft(segment*np.hanning(len(segment))[:,None],n=size,axis=0)).max(axis=1)
+                f = 440*2**((pitch-69)/12)*size/spec.sr
+                lo_bin,hi_bin = int(f*.92),int(f*1.09)+1
+                peak = lo_bin+np.argmax(mag[lo_bin:hi_bin])
+                if abs(12*math.log2(peak/f)) > .47:
+                    continue
+                row = spec.measure_note(t,pitch,end=end)
+                if (row["rise_dom"] < (.65 if tail else .8) or row["rel_e"] < (.55 if tail else .8)
+                        or _level(row) < .012 or row.get("drum_band_share") is None
+                        or row["drum_band_share"] >= .45 or row["oct_below_ratio"] > 1.8
+                        or _residual(spec,prev["pitch"],t) > .45*_level(prev)
+                        or not tail and abs(line[i+1]["pitch"]-pitch)>5):
+                    continue
+                choices.append((float(flux[j])*row["rel_e"],dict(row,start=t,end=end,pitch=pitch,
+                    family=prev["family"],program=prev["program"],views=(),ymt3_supported=False,
+                    verified_attack=True,recovered_by="acoustic_cadence" if tail else "acoustic_gap")))
+        if choices:
+            added.append(max(choices,key=lambda x:x[0])[1])
+    return added
+
+
+
+def _voice_score(note, group, preferred_family, inner, strong_other, repeated, *, modern=False, supported=()):
     energy = note.get("rel_e", .5)
     rise = note.get("rise_dom", .5)
     votes = _other_votes(note)
@@ -153,6 +414,10 @@ def _voice_score(note, group, preferred_family, inner, strong_other, repeated):
     score = (.38 + .44 * energy + .38 * rise + .09 * min(3, votes)
              - .075 * min(18, high - note["pitch"])
              + .15 * (note["family"] == preferred_family))
+    if modern:
+        strong_other = any(_other_votes(n) and n["rel_e"] >= .25 and n["rise_dom"] >= .25 for n in group)
+        if id(note) in supported:
+            score += .073 * min(18, high-note["pitch"])
     if strong_other and note["views"] == {"acc_mid"}:
         score -= 2.35
     if votes == 1 and rise < .12:
@@ -161,7 +426,8 @@ def _voice_score(note, group, preferred_family, inner, strong_other, repeated):
         score -= .95
     ratio = note.get("oct_below_ratio", 0.)
     if ratio >= .85 and not (note["family"] == "piano" and energy >= .65 and ratio < 1.6):
-        if any(n["pitch"] == note["pitch"] - 12 and _consensus_anchor(n) for n in group):
+        if any(n["pitch"] == note["pitch"] - 12 and _consensus_anchor(n)
+               and not (modern and independent_octave(note,n)) for n in group):
             score -= .90
     score -= .45 * (note.get("drum_band_share") or 0.)
     if id(note) in inner:
@@ -189,17 +455,21 @@ def _phrase_lead(groups, spec, preferred_family, bars, clock):
     foreground = [[n for n in group if n["family"] in MELODIC_FAMILIES] for group in groups]
     inner = _inner_voice_evidence([group for group in foreground if group])
     repeated = _repeated_inner_line(groups, inner, bars, clock)
-    for group in groups:
+    modern = getattr(spec,"voice_policy_version",None) == "3.2"
+    supported = _foreground_support([g for g in foreground if g], bars, clock) if modern else set()
+    solos = getattr(spec,"solo_ids",set())
+    for index, group in enumerate(groups):
         repeat = repeated.get(id(group))
-        usable = [n for n in group if n["family"] in MELODIC_FAMILIES or
+        usable = [n for n in group if n["family"] in MELODIC_FAMILIES or id(n) in solos or
                   (n is repeat and n["rise_dom"] >= .30 and n.get("acoustic_source") == "other"
                    and (n.get("drum_band_share") or 0.) < .55)]
         if not usable:
             continue
-        held = [_holds_previous(state[1], usable, spec) for state in states]
+        held = [not modern and _holds_previous(state[1], usable, spec) for state in states]
         strong_other = any(_consensus_anchor(n) for n in usable)
         candidates = []
-        scores = [_voice_score(note, usable, preferred_family, inner, strong_other, repeat) for note in usable]
+        scores = [_voice_score(note, usable, preferred_family, inner, strong_other, repeat, modern=modern, supported=supported)
+                  for note in usable]
         for note, base in zip(usable, scores):
             best = None
             for state, blocked in zip(states, held):
@@ -214,6 +484,18 @@ def _phrase_lead(groups, spec, preferred_family, bars, clock):
                 candidates.append(best)
         # Lower accompaniment would earn an attack score on a competing
         # path. Balance that score when the sustained lead explains the group.
+        if modern:
+            following = next((g for g in foreground[index+1:index+4] if g), [])
+            skips = []
+            for state in states:
+                credit = _sustain(state[1], usable, spec, following)
+                if credit:
+                    skips.append((state[0]+max(scores)+credit, state[1], state, None))
+            best = max(states,key=lambda s:s[0])
+            if not any(s[1] is best[1] for s in skips):
+                skips.append((best[0]-.18,best[1],best,None))
+            states = candidates + skips
+            continue
         sustain_credit = max(0., max(scores) - .08)
         skip = max(((state[0] + (sustain_credit if blocked else -.18), state[1], state, None)
                     for state, blocked in zip(states, held)), key=lambda state: state[0])
@@ -225,7 +507,8 @@ def _phrase_lead(groups, spec, preferred_family, bars, clock):
         if state[3] is not None:
             selected.append(state[3])
         state = state[2]
-    return [{**n, "recovered_by": "repeated_inner_line", "rescue_verified": True,
+    return [dict(n,recovered_by="solo_reed_string") if id(n) in solos else
+            {**n, "recovered_by": "repeated_inner_line", "rescue_verified": True,
              "rescue_reason": "repeated_inner_line"} if n["family"] in PAD_FAMILIES else n
             for n in reversed(selected)]
 
@@ -456,7 +739,12 @@ def decompose_section_voices(events, spec, bars, clock, zones, *, allow_basic_pi
     artifacts = [n for n in events if n["family"] in NON_PITCHED_FAMILIES or n.get("percussive_artifact")]
     events = [n for n in events if n["family"] not in NON_PITCHED_FAMILIES and not n.get("percussive_artifact")]
     bass = [n for n in events if n["family"] == "bass"]
-    foreground = [n for n in events if n["family"] in MELODIC_FAMILIES]
+    modern = getattr(spec, "voice_policy_version", None) == "3.2"
+    if modern:
+        events = [dict(n) for n in events]
+        _carry_release(events, spec)
+    eligible = [n for n in events if _single_attack(n)] if modern else events
+    foreground = [n for n in eligible if n["family"] in MELODIC_FAMILIES]
     piano_share = sum(n["family"] == "piano" for n in foreground) / max(1, len(foreground))
     guitar_share = sum(n["family"] == "guitar" for n in foreground) / max(1, len(foreground))
     meta = {"piano_share": piano_share, "guitar_share": guitar_share, "was_stereo_split": False}
@@ -477,7 +765,9 @@ def decompose_section_voices(events, spec, bars, clock, zones, *, allow_basic_pi
         else:
             mode, preferred = "sparse_pad", None
         meta.update(mode=mode, side=None)
-        pitched = [n for n in events if n["family"] in MELODIC_FAMILIES | PAD_FAMILIES]
+        pitched = [n for n in eligible if n["family"] in MELODIC_FAMILIES | PAD_FAMILIES]
+        if getattr(spec,"voice_policy_version",None) == "3.2":
+            spec.solo_ids = _pad_solos(events)
         lead, _ = extract_stream_skyline(pitched, spec=spec, preferred_family=preferred, zones=zones,
                                          bars=bars, clock=clock)
     selected = {(n["start"], n["pitch"]) for n in (*lead, *bass)}
@@ -509,7 +799,7 @@ def _verified_attack(note, spec, section_meta):
         return False
     if note.get("rescue_verified"):
         return True
-    if note["family"] in PAD_FAMILIES and note.get("recovered_by") != "repeated_inner_line":
+    if note["family"] in PAD_FAMILIES and note.get("recovered_by") not in ("repeated_inner_line","solo_reed_string"):
         return False
     side = section_meta.get("mode", "").removeprefix("stereo_split_")
     rise = note.get(f"rise_{side.lower()}", note["rise_dom"])
@@ -615,9 +905,9 @@ def _sparse_measure_rescue(lead, inner, pool, bars, clock, gate, section):
 
 
 def analyze_sections(bindings, sections, gate, clock, *, cache_dir=None, allow_basic_pitch=True,
-                     expected_cache_sha256=None):
+                     expected_cache_sha256=None, voice_policy_version="3.2", use_ymt3=True, strum_context=None):
     """Return song-clock v3 evidence, or None when the legacy acoustic path must run."""
-    payload = load_ymt3_cache(bindings, cache_dir, expected_sha256=expected_cache_sha256)
+    payload = load_ymt3_cache(bindings, cache_dir, expected_sha256=expected_cache_sha256) if use_ymt3 else None
     other = bindings.get("other")
     if not other or not other.get("path") or not checked_path(other["path"]).is_file():
         return None
@@ -625,10 +915,22 @@ def analyze_sections(bindings, sections, gate, clock, *, cache_dir=None, allow_b
     if payload is None and not (bp_available and sf.info(checked_path(other["path"])).channels >= 2):
         return None
     backend = "polyphonic_v3_ymt3" if payload else "polyphonic_v3_basic_pitch"
-    result = dict(version=3, voice_policy_version="3.1", source_backend=backend, section_status={}, stream_meta={},
+    result = dict(version=3, voice_policy_version=voice_policy_version, source_backend=backend, section_status={}, stream_meta={},
                   lead_voice=[], bass_voice=[], inner_voices=[], artifacts=[], verified_lead_attacks=[],
                   cache_key=payload["key"] if payload else None,
                   cache_sha256=payload["cache_sha256"] if payload else None)
+    frozen = {}
+    if voice_policy_version == "3.2" and strum_context:
+        from instrumental_pure_strum import classify
+        textures, score_bars, chords, manual = strum_context
+        original = analyze_sections(bindings,sections,gate,clock,cache_dir=cache_dir,
+                                    allow_basic_pitch=allow_basic_pitch,expected_cache_sha256=expected_cache_sha256,
+                                    voice_policy_version="3.1",use_ymt3=use_ymt3)
+        for sec in sections:
+            locked = any(x < sec["end_tick"] and sec["start_tick"] < y for x,y in manual)
+            row, clusters = classify(sec,original,textures,chords,score_bars,clock,manual=locked)
+            frozen[sec["section_id"]] = dict(row=row,clusters=clusters)
+        result["strum_before_recovery"] = frozen
     observations = sorted(song_observations(payload, bindings), key=lambda n: n["start"]) if payload else []
     times = [n["start"] for n in observations]
     bars = sorted(clock.project["timing"].get("measure_timeline", []), key=lambda bar: bar["start_tick"])
@@ -660,7 +962,11 @@ def analyze_sections(bindings, sections, gate, clock, *, cache_dir=None, allow_b
             raw = [n for side in ("L", "R") for n in run_stereo_bp_section(spec, side)
                    if n["bp_onset"] >= .42 and n["rise_dom"] >= .32 and n["rel_e"] >= .08
                    and in_intervals(n["start"], zones)]
-        events, rescue_pool = build_clean_events(raw, acoustics, return_rescue_pool=True)
+        locked = frozen.get(section_id,{}).get("row",{}).get("is_pure_strum")
+        modern = voice_policy_version == "3.2" and not locked
+        spec.voice_policy_version = "3.2" if modern else "3.1"
+        events, rescue_pool = build_clean_events(raw, acoustics, return_rescue_pool=True,
+                                                  voice_policy_version=spec.voice_policy_version)
         events = [n for n in events if max(n["e_l"], n["e_r"]) >= 1.e-5]
         local_bars = [bar for bar in bars if bar["start_tick"] < section["end_tick"]
                       and bar["end_tick"] > section["start_tick"]]
@@ -671,17 +977,25 @@ def analyze_sections(bindings, sections, gate, clock, *, cache_dir=None, allow_b
         lead = []
         for note in voices["lead_voice"]:
             verified = _verified_attack(note, acoustics.at(note["start"]), meta)
-            if verified or in_intervals(note["start"], onset_zones[section_id]):
+            if ((not modern or _single_attack(note, verified))
+                    and (verified or in_intervals(note["start"], onset_zones[section_id]))):
                 lead.append({**note, "verified_attack": verified})
             else:
                 voices["inner_voices"].append(note)
         if not meta["was_stereo_split"]:
             rescued, sparse = _sparse_measure_rescue(lead, voices["inner_voices"], rescue_pool,
                                                      local_bars, clock, gate, section)
+            if modern:
+                rescued = [n for n in rescued if _single_attack(n)]
             meta["sparse_measures"] = sparse
             promoted = {(n["start"], n["pitch"]) for n in rescued}
             lead.extend({**n, "verified_attack": _verified_attack(n, acoustics.at(n["start"]), meta)} for n in rescued)
             voices["inner_voices"] = [n for n in voices["inner_voices"] if (n["start"], n["pitch"]) not in promoted]
+        if modern:
+            lead = _reject_spikes(lead, voices["inner_voices"], zones)
+        if modern and not meta["was_stereo_split"] and meta["mode"] != "sparse_pad":
+            lead.extend(_acoustic_fill(lead,spec,clock,section,zones,local_bars,gate))
+            lead = _merge_echoes(lead,spec)
         voices["lead_voice"] = lead
         result["section_status"][section_id] = "analyzed_active" if voices["lead_voice"] else "analyzed_empty"
         events_by_voice = [(n, voice) for voice in ("lead_voice", "bass_voice", "inner_voices", "artifacts")

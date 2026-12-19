@@ -95,7 +95,8 @@ class Editor:
                  'instrumental_techniques.py','guitar_technique_notation.py','guitar_finger_continuity.py',
                  'accompaniment_vocal_playback.py',
                  'guitar_print_guides.py','instrumental_arrangement_v2.py','instrumental_rhythm_v2.py')
-        self.code_identity=hashlib.sha256(b''.join((Path(__file__).parent/name).read_bytes() for name in files)).hexdigest()
+        from score_audio_delivery import PLAYBACK_DYNAMICS_VERSION
+        self.code_identity=hashlib.sha256(PLAYBACK_DYNAMICS_VERSION.encode() + b''.join((Path(__file__).parent/name).read_bytes() for name in files)).hexdigest()
         self.print_queue = ExportQueue('right_hand')
         self.loaded = {}
         self.previews = {}
@@ -211,7 +212,8 @@ class Editor:
             raise ValueError('这段的按弦或延音无法按所选弹法完成。')
         svg = render_row(revised,selected_rows,guitar=True)
         clock = SongClock(revised['accepted_vocal_project'])
-        audio, origin = _synthesis_buffer(guitar,revised['accepted_vocal_project'],start_tick=a,end_tick=b)
+        playback = dict(guitar, playback_sections=revised.get('shared_analysis', {}).get('sections', ()))
+        audio, origin = _synthesis_buffer(playback, revised['accepted_vocal_project'], start_tick=a, end_tick=b)
         peak = float(np.max(abs(audio))) if len(audio) else 0
         if peak:
             audio *= .88/peak

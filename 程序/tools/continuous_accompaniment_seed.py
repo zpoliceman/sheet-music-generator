@@ -185,10 +185,43 @@ def prepare_continuous_seeds(old_arrangements, fresh):
 # 尾段原声局部补证：修改首次已验来源的未定稿普通伴奏也正确交接完整拍；旧工程默认仍按旧条件。
 # def release_ordinary_boundary_tails(shared, originals):
 #     if not shared.get('continuous_source_meter'):
+def release_vocal_tails_at_lead(shared, guitar):
+    """Before freezing the phrase boundary, hand a string to a selected lead attack."""
+    leads = {}
+    sections = shared.get('sections', ())
+    for n in guitar['notes']:
+        if (n.get('role') == 'instrumental_melody' and n.get('source_melody_id')
+                and n.get('string') and any(s['kind'] != 'vocal' and
+                    s['start_tick'] <= n['start_tick'] < s['end_tick'] for s in sections)):
+            leads.setdefault(n['string'], []).append(n)
+    releases = []
+    for n in guitar['notes']:
+        if (n.get('section') != 'vocal' or n.get('role') not in ('bass', 'harmony')
+                or n.get('onset_origin') != 'observed' or n.get('source_melody_id')
+                or n.get('source_request_pitch_midi') is not None or n.get('voice_realization_group')
+                or n.get('source_voice_id') is not None or _locked(n, guitar)):
+            continue
+        boundary = next((s['end_tick'] for s in sections if s['kind'] == 'vocal'
+                         and s['start_tick'] <= n['start_tick'] < s['end_tick']), None)
+        if boundary is None:
+            continue
+        lead = min((m for m in leads.get(n.get('string'), ())
+                    if boundary <= m['start_tick'] < n['end_tick']),
+                   key=lambda m: m['start_tick'], default=None)
+        if lead and lead['start_tick'] - n['start_tick'] >= VOCAL_ENTRY_POLICY['minimum_note_ticks']:
+            releases.append(dict(note_id=n['id'], next_source_note_id=lead['id'], string=n['string'],
+                                 old_end_tick=n['end_tick'], new_end_tick=lead['start_tick']))
+            n['end_tick'] = lead['start_tick']
+    if releases:
+        guitar['instrumental_entry_releases'] = releases
+
+
 def release_ordinary_boundary_tails(shared, originals, first_source=False):
     if not shared.get('continuous_source_meter') and not first_source:
         return originals
     from phrase_harmony_arrange import ordinary
+    if first_source and 'guitar' in originals:
+        release_vocal_tails_at_lead(shared, originals['guitar'])
     from score_export import PPQ
     pulse = int(PPQ * 4 / shared['timing']['meter'][1])
     entries = sorted({p['start_tick'] for p in shared.get('phrase_harmony_plan', {}).get('phrases', [])

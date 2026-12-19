@@ -43,6 +43,7 @@ def print_code_digest():
                              ROOT/'config/listening_reviews.json',
                              ROOT/'config/listening_score_decisions.json',
                              ROOT/'data/polyphonic_v3_cache/shipped_sha256.json') if p.is_file())
+    paths.extend(ROOT/'tools'/name for name in ('score_follow_capture.py','score_follow_dom.js'))
     files = {p.relative_to(ROOT).as_posix(): sha(p) for p in paths}
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
@@ -122,7 +123,8 @@ class ExportQueue:
                 if previous.get('fingerprint')==fingerprint and previous['status'] in ('queued','running','complete'):
                     if previous['status']!='complete':
                         return self.public(previous)
-                    if all((path.parent/'files'/name).is_file() and sha(path.parent/'files'/name)==value for name,value in previous.get('output_hashes',{}).items()):
+                    hashes = previous.get('output_hashes', {})
+                    if 'follow_guitar.json' in hashes and all((path.parent/'files'/name).is_file() and sha(path.parent/'files'/name)==value for name,value in hashes.items()):
                         return self.public(previous)
             if owner in self.active:raise ValueError('已有一份曲谱正在导出，请等它结束后再提交。')
             identity=uuid.uuid4().hex;folder=owner_root/identity;folder.mkdir()
@@ -154,6 +156,7 @@ class ExportQueue:
             for p,digest in job['source_hashes'].items():
                 if sha(Path(p))!=digest:raise ValueError('导出期间原谱发生改变，请重新生成。')
             outputs={k:result[n] for k,n in (('pdf','output_pdf'),('jpg','jpg_zip'))}
+            outputs['follow']='follow_guitar.json'
             images=[p.relative_to(folder/'files').as_posix() for p in sorted((folder/'files/JPG').glob('*.jpg'))]
             job.update(status='complete',title=read(source/'project.json')['accepted_vocal_project']['title'],pages=result['pages'],outputs=outputs,images=images,output_hashes={name:sha(folder/'files'/name) for name in [*outputs.values(),*images]})
             performance = Path(result.get('performance_project', source/'project.json')).resolve()

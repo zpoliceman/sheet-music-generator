@@ -209,6 +209,8 @@ def browser_render(input_html,pdf):
         collisions['passed']=not collisions['issues']
         save(pdf.parent/'evidence/text_collision_check.json',collisions)
         assert collisions['passed'],collisions['issues'][:12]
+        from score_follow_capture import capture
+        capture(page, pdf.parent, 'guitar')
         page.pdf(path=str(pdf),prefer_css_page_size=True,print_background=True,display_header_footer=False,tagged=True)
         browser.close()
 
@@ -547,7 +549,7 @@ def main():
     print_html.write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>'+html.escape(title)+' · 吉他伴奏谱</title><style>'+styles+'</style><body>'+''.join(pages)+'</body></html>',encoding='utf-8')
     pdf=output/f'{file_title}_吉他伴奏谱_参考版式.pdf'
     env={**os.environ,'PYTHONIOENCODING':'utf-8','PYTHONDONTWRITEBYTECODE':'1'}
-    result=subprocess.run([str(PRINT_PYTHON),'-m','printing.engine','--print-html',str(print_html),'--pdf',str(pdf)],capture_output=True,text=True,encoding='utf-8',errors='replace',env=env,cwd=str(HTML))
+    result=subprocess.run([str(PRINT_PYTHON),'-B','-m','printing.engine','--print-html',str(print_html),'--pdf',str(pdf)],capture_output=True,text=True,encoding='utf-8',errors='replace',env=env,cwd=str(HTML))
     (evidence/'chrome_print.txt').write_text(result.stdout+result.stderr,encoding='utf-8')
     if result.returncode:
         raise ValueError('浏览器排版检查未通过：'+(result.stderr or result.stdout).strip()[-4000:])

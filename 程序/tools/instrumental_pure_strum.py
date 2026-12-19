@@ -298,7 +298,11 @@ def plan(shared,ir,gate,guitar,bars,clock,chords,protected,manual,leads,fixed):
     for s in sections:
         a,z = s['start_tick'],s['end_tick']
         locked = any(x<z and a<y for x,y in manual)
-        row,clusters = classify(s,ir,shared.get('measure_textures',()),chords,bars,clock,manual=locked)
+        frozen = ir.get('strum_before_recovery', {}).get(s['section_id'])
+        if frozen and not locked:
+            row,clusters = dict(frozen['row'], reasons=list(frozen['row']['reasons'])),frozen['clusters']
+        else:
+            row,clusters = classify(s,ir,shared.get('measure_textures',()),chords,bars,clock,manual=locked)
         diagnostics.append(row)
         if not row['is_pure_strum']:
             continue

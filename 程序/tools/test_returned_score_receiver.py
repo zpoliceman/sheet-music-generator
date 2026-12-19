@@ -167,7 +167,7 @@ class ReturnedScoreReceiverTest(unittest.TestCase):
         self.assertEqual(after, before)
         self.assertNotEqual(snap["files"][1]["sha256"], digest((self.returned / files["vocal_pdf"]["path"]).read_bytes()))
 
-    def test_v2_only_vocal_or_mix_update_preserves_trio_then_any_guitar_change_replaces_group(self):
+    def test_v2_preserves_trio_until_guitar_pdf_changes(self):
         _, files = make_snapshot(self.remote, 2)
         self.receive()
         marker, local = self.put_override(files)
@@ -183,7 +183,12 @@ class ReturnedScoreReceiverTest(unittest.TestCase):
                 self.assertEqual((self.returned / "查阅.html").read_text("utf-8"), snapshot["history_html"])
                 self.assertEqual((self.returned / "全部乐谱.html").read_text("utf-8"), snapshot["library_html"])
                 self.receive("-CompleteOnly")
-        for changed in GUITAR:
+        for changed in ('guitar_audio', 'guitar_midi'):
+            _, files = make_snapshot(self.remote, 2, {changed: 2, 'vocal_pdf': 2})
+            self.receive()
+            self.receive('-CompleteOnly')
+            self.assertEqual(json.loads(marker.read_bytes())['local_sha256'], local)
+        for changed in ('guitar_pdf',):
             with self.subTest(changed=changed):
                 _, files = make_snapshot(self.remote, 2, {changed: 2})
                 self.receive()

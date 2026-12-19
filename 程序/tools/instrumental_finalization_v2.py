@@ -1,5 +1,6 @@
 """Bind a fresh guitar edition to the exact pre-harmony project for voice-plan replay."""
 from copy import deepcopy
+from accompaniment_policy import freeze
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -74,7 +75,10 @@ def _save_seed(project, repeat_plan, work):
     payload = json.dumps([project, repeat_plan], ensure_ascii=False, sort_keys=True,
                          separators=(',', ':')).encode()
     digest = hashlib.sha256(payload).hexdigest()
-    if '可编辑工程' in Path(work).resolve().parts:
+    if ('可编辑工程' in Path(work).resolve().parts or
+            project.get('accepted_vocal_project', {}).get('first_source_meter_correction')):
+        # Projected first deliveries need the complete original grid for
+        # check_delivery, including when the task lives in a staging tree.
         # An editable song directory may itself be the requested analysis
         # directory. Embed the immutable ledger instead of creating a cache there.
         return dict(format='embedded', seed=payload.decode(), sha256=digest)
@@ -106,7 +110,9 @@ def finish_generated_guitar(project, source_dir, analysis_dir, repeat_plan=None)
     # Only new-song deliveries need an immutable predecessor. Printing already
     # has one in its read-only input directory.
     predecessor = deepcopy(project) if not guitar.get('instrumental_voice_replay') else None
-    prepare_default_instrumentals(project, source_dir=source_dir, repeat_plan=repeat_plan)
+    import os
+    prepare_default_instrumentals(project, source_dir=source_dir, repeat_plan=repeat_plan,
+                                  ymt3_policy=os.environ.get('SMG_YOURMT3_POLICY','auto'))
     if predecessor is not None and (project.get('instrumental_arrangement_v2') or guitar.get('guitar_voice_plan')
                                     or project['arrangements']['guitar'].get('default_right_hand_plan')):
         binding = _save_seed(predecessor, repeat_plan, analysis_dir)
@@ -132,6 +138,13 @@ def finish_generated_file(path, analysis_dir):
 
 def bind_print_voice(project, path, digest, route_path, *, harmony_evidence=None):
     guitar = project['arrangements']['guitar']
+    prior = guitar.get('instrumental_voice_replay')
+    if prior and prior.get('instrumental_evidence', {}).get('accompaniment_policy_version') == '3.3':
+        if (prior['instrumental_evidence']['digest'] ==
+                project['instrumental_arrangement_v2']['evidence_digest']):
+            _bind_instrumental_evidence(project, prior)
+            replay_final_project(project['shared_analysis'], project['accepted_vocal_project'], guitar)
+            return
     if harmony_evidence is None and is_current(project['shared_analysis']):
         original = json.loads(path.read_bytes())
         harmony_evidence = replay_evidence(project['shared_analysis'], original['accepted_vocal_project'])
@@ -171,7 +184,7 @@ def _replay_path(value):
     return path
 
 
-def replay_final_project(shared, vocal, guitar, ancestors=(), check_predecessor=None):
+def replay_final_project(shared, vocal, guitar, ancestors=(), check_predecessor=None, *, upgrade_accompaniment=False):
     from guitar_voice_reduction import require_voice_plan
     from harmony_v2_guitar import _digest
     binding = guitar['instrumental_voice_replay']
@@ -232,9 +245,19 @@ def replay_final_project(shared, vocal, guitar, ancestors=(), check_predecessor=
                 == plan.get('technique_policy_version')):
             raise ValueError('器乐技巧策略与离线重放记录不符')
     prepare_default_instrumentals(original, source_dir=str(_replay_path(binding['source_dir'])), repeat_plan=route,
+                                  accompaniment_policy_version='3.3' if upgrade_accompaniment else None,
+                                  frozen_performance=freeze(guitar) if upgrade_accompaniment else None,
                                   bound_evidence=evidence, legacy_fingering=legacy,
                                   legacy_right_hand=legacy or stage_one, offline_replay=not (legacy or stage_one))
     rebuilt = original['arrangements']['guitar']
+    if upgrade_accompaniment:
+        if not evidence or evidence.get('voice_policy_version') != '3.2':
+            raise ValueError('缺少原始 3.2 声部证据')
+        new_binding = deepcopy(binding)
+        _bind_instrumental_evidence(original, new_binding)
+        rebuilt['instrumental_voice_replay'] = new_binding
+        replay_final_project(shared, vocal, rebuilt)
+        return original, dict(result, instrumental_arrangement_replayed=True)
     _replay_performance(binding, guitar, rebuilt)
     fields = ('notes', 'attack_events', 'hand_positions', 'guitar_voice_plan',
               'guitar_voice_preservation', 'instrumental_arrangement_v2',

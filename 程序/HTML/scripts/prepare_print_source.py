@@ -100,6 +100,8 @@ def main():
         project['shared_analysis'] = refresh_shared(project['shared_analysis'], vocal, print_cache_dirs(source),
                                                     require_inputs=editable_score)
         harmony_evidence = replay_evidence(project['shared_analysis'], vocal)
+    from copy import deepcopy
+    timing_before = deepcopy((project.get('accepted_vocal_project') or {}).get('timing'))
     original_bars=(project.get('accepted_vocal_project') or {}).get('timing',{}).get('measure_timeline',[])
     revised = project_score(project)
     revised = apply_decisions(project) or revised
@@ -107,7 +109,13 @@ def main():
     old_plan=json.loads(old_plan_path.read_bytes()) if old_plan_path.is_file() else {}
     if default_harmony:
         from instrumental_rhythm_v2 import prepare_default_instrumentals
-        prepare_default_instrumentals(project, source_dir=source,
+        evidence = project.get('instrumental_arrangement_v2', {}).get('replay', {}).get('evidence')
+        accompaniment = (evidence or {}).get('accompaniment_policy_version')
+        if timing_before != project['accepted_vocal_project'].get('timing'):
+            evidence = None
+        version = (evidence or {}).get('voice_policy_version', '3.1' if editable_score and not accompaniment else '3.2')
+        prepare_default_instrumentals(project, source_dir=source, bound_evidence=evidence,
+                                     voice_policy_version=version, accompaniment_policy_version=accompaniment,
                                      repeat_plan={**old_plan, 'instrumental_source_timeline':original_bars})
         if project.get('instrumental_arrangement_v2'):
             from instrumental_finalization_v2 import bind_print_voice

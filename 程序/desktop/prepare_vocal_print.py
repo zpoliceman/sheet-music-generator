@@ -135,6 +135,8 @@ def main():
         points=vocal_columns(scene,compact=compact)
         svg = scene.svg()
         xml = ET.fromstring(svg)
+        from score_follow_capture import mark_vocal
+        mark_vocal(xml, scene, timeline, vocal['statistics']['bar_ticks'])
         edges = {x for box in scene.measure_boxes.values() for x in (box['x'], box['x'] + box['width'])}
         replace_vocal_barlines(xml, sorted(edges))
         # 各行使用相同纸宽。只移动各拍的横坐标，字形和上下距离沿用原图。

@@ -124,6 +124,7 @@ class _Score:
         self.review_intervals = []
         self.locked_bars = self._locked_bars(project)
         ids = locked_note_ids(self.guitar) | set(self.guitar.get('locked_note_ids', []))
+        ids.update(project.get('fixed_rhythm_ids', ()))
         protected = protected_indices(project)
         self.frozen = set()
         regular_ticks = {e['start_tick'] for e in self.guitar.get('attack_events', [])
@@ -608,7 +609,15 @@ def _update_events(score, guitar, playable):
                 continue
             if any(n['id'] in score.frozen for n in notes):
                 if t in previous:
-                    events.append(previous[t])
+                    event = previous[t]
+                    # A protected lead may share a pluck with a movable fill.
+                    # Preserve the gesture, but bind it to the surviving notes at t.
+                    if 'note_ids' in event:
+                        current = {n['id'] for n in notes}
+                        kept = [i for i in event['note_ids'] if i in current]
+                        if len(kept) != len(event['note_ids']):
+                            event = dict(event, note_ids=kept + sorted(current.difference(kept)))
+                    events.append(event)
                 continue
             chord = score.chord(t)
             fields = dict(right_hand_duration_ticks=durations[t], right_hand_duration_source=SOURCE)
@@ -705,7 +714,9 @@ def _verify_final_attacks(project, arrangement):
 
 def prepare_default_instrumentals(project, *, source_dir, repeat_plan=None, cache_dir=None,
                                   bound_evidence=None, position_profile=None, legacy_fingering=False,
-                                  legacy_right_hand=False, offline_replay=False):
+                                  legacy_right_hand=False, offline_replay=False,
+                                  voice_policy_version="3.2", ymt3_policy="auto",
+                                  accompaniment_policy_version=None, frozen_performance=None):
     """Shared post-harmony entry for fresh generation and both default print modes."""
     from harmony_v2_guitar import apply
     from instrumental_arrangement_v2 import rebuild_instrumentals_v2, restore_derived_guitar_layers
@@ -715,6 +726,27 @@ def prepare_default_instrumentals(project, *, source_dir, repeat_plan=None, cach
     if has_selection(project) or 'guitar' not in project.get('arrangements', {}):
         return
     work = deepcopy(project)
+    previous_evidence = work.get('instrumental_arrangement_v2', {}).get('replay', {}).get('evidence', {})
+    prior = work['arrangements']['guitar'].get('instrumental_voice_replay')
+    if (accompaniment_policy_version == '3.3' and prior and previous_evidence
+            and 'accompaniment_policy_version' not in previous_evidence
+            and (bound_evidence is None or bound_evidence == previous_evidence)):
+        from instrumental_finalization_v2 import replay_final_project
+        from guitar_performing_score import build
+        args = work['shared_analysis'], work['accepted_vocal_project'], work['arrangements']['guitar']
+        upgraded, _ = replay_final_project(*args, upgrade_accompaniment=True)
+        work.update(upgraded)
+        work.pop('guitar_performance_edition', None)
+        form = build(work)
+        if form:
+            work['guitar_performance_edition'] = form
+        project.clear()
+        project.update(work)
+        return
+    if (accompaniment_policy_version and previous_evidence and bound_evidence == previous_evidence
+            and not frozen_performance):
+        from accompaniment_policy import freeze
+        frozen_performance = freeze(work['arrangements']['guitar'])
     previous = restore_derived_guitar_layers(work)
     native = work['accepted_vocal_project']['timing'].get('measure_timeline', [])
     plan = dict(repeat_plan or {})
@@ -730,6 +762,9 @@ def prepare_default_instrumentals(project, *, source_dir, repeat_plan=None, cach
         report = dict(status='no_bound_evidence')
     else:
         report = rebuild_instrumentals_v2(work, source_dir=source_dir, cache_dir=cache_dir,
+                                         voice_policy_version=voice_policy_version, ymt3_policy=ymt3_policy,
+                                         accompaniment_policy_version=accompaniment_policy_version,
+                                         frozen_performance=frozen_performance, repeat_plan=plan,
                                          bound_evidence=bound_evidence, position_profile=position_profile,
                                          _restored=True, _previous=previous, legacy_fingering=legacy_fingering,
                                          legacy_right_hand=legacy_right_hand)
@@ -746,7 +781,10 @@ def prepare_default_instrumentals(project, *, source_dir, repeat_plan=None, cach
         evidence = report.get('replay', {}).get('evidence', {})
         if 'technique_policy_version' in evidence or (not evidence and bound_evidence is None):
             guitar['default_right_hand_plan']['technique_policy_version'] = technique_version
-            plan_instrumental_techniques(work)
+            if 'frozen_performance' in evidence:
+                guitar['instrumental_techniques'] = deepcopy(evidence['frozen_performance']['techniques'])
+            else:
+                plan_instrumental_techniques(work)
         check = validate_finger_continuity(guitar, voice)
         if not check['valid']:
             raise ValueError(str(check['errors'][:4]))

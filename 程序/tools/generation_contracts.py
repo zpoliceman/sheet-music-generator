@@ -152,15 +152,48 @@ def check_vocal_midi(path, vocal, check_cancel=lambda:None):
 def check_delivery(path, check_cancel=lambda:None):
     stage='完整曲谱→预览与导出';path=local_path(path);project=read(path/'project.json')
     from source_meter_entry import require_calibrated_source
-    require_calibrated_source(project['accepted_vocal_project'],project['shared_analysis']['input_binding'])
-    from guitar_voice_reduction import require_voice_plan
-    require_voice_plan(project['shared_analysis'],project['accepted_vocal_project'],project['arrangements']['guitar'])
+    vocal, shared = project['accepted_vocal_project'], project['shared_analysis']
+    guitar = project['arrangements']['guitar']
+    projected = (vocal['timing'].get('listening_projection') and
+                 guitar.get('instrumental_voice_replay', {}).get('format') == 'embedded')
+    if projected:
+        # The acoustic analysis covers the original recording. Its final, extrapolated
+        # bar may be absent from the performing score. Verify both time domains.
+        from instrumental_finalization_v2 import replay_final_project
+        from listening_meter_projection import grid_id
+        from guitar_voice_reduction import require_voice_plan
+        projection = vocal['timing']['listening_projection']
+        def check_origin(seed):
+            old, source = seed['accepted_vocal_project'], seed['shared_analysis']
+            require(source['input_binding'] == shared['input_binding'], stage, '定稿的原音绑定已改变')
+            require_calibrated_source(old, source['input_binding'])
+            check_shared(source, old, stage, check_cancel)
+            require_voice_plan(source, old, seed['arrangements']['guitar'])
+            require(grid_id(old['timing']['measure_timeline']) == projection['input_grid'], stage, '定稿前拍轴不符')
+        rebuilt, _ = replay_final_project(shared, vocal, guitar, check_predecessor=check_origin)
+        bars = vocal['timing']['measure_timeline']
+        require(grid_id(bars) == projection['output_grid'] and bars == shared['timing']['measure_timeline']
+                and rebuilt['harmony_v2'] == project['harmony_v2'], stage, '定稿的实际小节或和声重放不符')
+        measures = project['harmony_v2']['measures']
+        require(len(measures) == len(bars) and all(
+            (m['start_tick'], m['end_tick']) == (b['start_tick'], b['end_tick']) for m,b in zip(measures,bars)),
+            stage, '实际和弦与演奏小节边界不符')
+        harmonies = [dict(id=e['chord_id'], start_tick=m['start_tick'] + e['at'],
+                          end_tick=m['start_tick'] + e['end_at']) for m in measures for e in m['events']]
+        check_shared(dict(timing=rebuilt['accepted_vocal_project']['timing'],
+                          statistics=dict(bar_ticks=shared['statistics']['bar_ticks'],
+                                          measure_count=len(bars), total_ticks=bars[-1]['end_tick']),
+                          harmony=harmonies), vocal, stage, check_cancel)
+    else:
+        require_calibrated_source(vocal,shared['input_binding'])
+        from guitar_voice_reduction import require_voice_plan
+        require_voice_plan(shared,vocal,guitar)
+        check_shared(shared,vocal,stage,check_cancel)
     manifest=read(path/'manifest.json')
     from delivery_manifest import base_exporter
     variable=base_exporter(manifest)=='variable_measure_timeline'
     validation=read(path/('export_validation.json' if variable else 'validation.json'))
     check_vocal(project['accepted_vocal_project'],stage,check_cancel)
-    check_shared(project['shared_analysis'],project['accepted_vocal_project'],stage,check_cancel)
     if variable:
         require(validation.get('valid') is True and validation.get('status')=='actual_artifacts_passed',stage,'实际小节导出未通过成品检查。',status=validation.get('status'))
         checks=validation.get('checks',{})

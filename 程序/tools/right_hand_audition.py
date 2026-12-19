@@ -24,10 +24,9 @@ def song_audio(project, folder, identity):
 
 
 def full_guitar(revised, folder, identity, cache, key, changed):
-    if not changed and not revised['arrangements']['guitar'].get('default_pattern_actions'):
-        for name in ('accompaniment_preview.ogg', 'preview.wav'):
-            if (folder/'guitar'/name).is_file():
-                return {'url':f'/source/{identity}/guitar/{name}', 'origin':0}
+    from hashlib import sha256
+    from score_audio_delivery import PLAYBACK_DYNAMICS_VERSION
+    key = sha256(f'{PLAYBACK_DYNAMICS_VERSION}:{key}'.encode()).hexdigest()[:32]
     from accompaniment_export import synthesize
     clock = SongClock(revised['accepted_vocal_project'])
     cache.mkdir(parents=True, exist_ok=True)
@@ -35,7 +34,9 @@ def full_guitar(revised, folder, identity, cache, key, changed):
     if not target.is_file():
         temporary = cache/(uuid.uuid4().hex+'.wav')
         try:
-            synthesize(temporary, revised['arrangements']['guitar'], revised['accepted_vocal_project'])
+            guitar = dict(revised['arrangements']['guitar'],
+                          playback_sections=revised.get('shared_analysis', {}).get('sections', ()))
+            synthesize(temporary, guitar, revised['accepted_vocal_project'])
             if not target.exists():
                 temporary.replace(target)
         finally:

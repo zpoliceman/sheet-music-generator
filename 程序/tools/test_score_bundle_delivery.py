@@ -168,6 +168,10 @@ class BundleDeliveryTest(unittest.TestCase):
             files.append(dict(kind='jpg', path=jpg.name, sha256=worker.sha(jpg)))
             worker.write(output / 'desktop_export.json',
                          dict(passed=True, files=files, guitar={'pages': 2}, vocal={'pages': 2}))
+            played = output.parent / 'performance/project.json'
+            worker.write(played, {'title': self.song})
+            worker.write(played.parent / 'guitar/repeat_plan.json', {'bars': 12})
+            worker.write(output / '吉他伴奏谱/verification.json', {'performance_project': str(played)})
 
         with (patch.multiple(worker, ROOT=program, WORKSPACE=self.workspace, sys=SimpleNamespace(platform='linux')),
               patch.object(worker, 'task_path', return_value=task_path),
@@ -185,6 +189,17 @@ class BundleDeliveryTest(unittest.TestCase):
             self.assertEqual(publish.call_count, 1)
             self.assertEqual(publish.call_args.args[3].keys(), ROLE_SUFFIXES.keys())
             protected = (self.root / SNAPSHOT).read_bytes()
+            staged = SimpleNamespace(request=dict(format='pdf', destination=str(destination), stage_v3=True),
+                                     result={}, update=lambda *a: None, command=print_fixture)
+            with patch.object(worker, 'remember_version') as register:
+                worker.export(staged, task_path)
+                register.assert_not_called()
+            info = Path(staged.result['staged_v3'])
+            prepared = info.parent / 'prepared'
+            self.assertEqual(worker.read(info)['performance_sha256'], worker.sha(prepared / 'project.json'))
+            self.assertEqual(worker.read(info)['route_sha256'], worker.sha(prepared / 'guitar/repeat_plan.json'))
+            self.assertEqual(publish.call_count, 1)
+            self.assertEqual((self.root / SNAPSHOT).read_bytes(), protected)
             exports = set(destination.iterdir())
             missing_role = 'vocals_audio'
             operation = SimpleNamespace(request=dict(format='pdf', destination=str(destination)), result={},

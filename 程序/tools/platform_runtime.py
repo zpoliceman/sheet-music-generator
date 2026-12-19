@@ -23,3 +23,13 @@ def font_path(bold=False):
         raise FileNotFoundError('找不到中文谱面字体 ' + pattern)
     return Path(path)
 
+
+
+def yourmt3_paths():
+    home = Path.home()
+    checkpoint = (home / '.mt3_checkpoints/yourmt3' /
+                  'mc13_256_g4_all_v7_mt3f_sqr_rms_moe_wf4_n8k2_silu_rope_rp_b36_nops/last.ckpt')
+    defaults = (('PYTHON', home / '.conda/envs/yourmt3' / ('python.exe' if os.name == 'nt' else 'bin/python')),
+                ('CHECKPOINT', checkpoint), ('CACHE_DIR', PROGRAM / '.cache/polyphonic_v3'))
+    return tuple(Path(os.environ.get('SMG_YOURMT3_' + key) or default).expanduser().absolute()
+                 for key, default in defaults)

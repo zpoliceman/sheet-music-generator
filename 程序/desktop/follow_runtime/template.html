@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@@title@@ · 跟谱试听</title>
+<link rel="stylesheet" href="@@runtime@@/player.css">
+<script type="application/json" id="score-data">@@data@@</script>
+<script defer src="@@runtime@@/player.js"></script>
+</head>
+<body>
+<header>
+ <div class="identity">
+  <a href="@@catalogue@@" class="back"><i data-i="back"></i>全部乐谱</a>
+  <div class="song"><div><strong id="title"></strong><span id="artist"></span></div><small id="meta"></small></div>
+ </div>
+ <nav id="tabs" class="segment" aria-label="切换谱面">
+  <button data-part="guitar">吉他弹唱谱<kbd>1</kbd></button>
+  <button data-part="piano">钢琴弹唱谱<kbd>2</kbd></button>
+  <button data-part="vocal">人声简谱<kbd>3</kbd></button>
+ </nav>
+ <div class="files"><span id="status"></span><a id="pdf" target="_blank" rel="noopener"><i data-i="file"></i>PDF</a><a id="midi" download><i data-i="download"></i>MIDI</a></div>
+</header>
+<div id="tools">
+ <div><button id="navToggle" title="段落与页码"><i data-i="panel"></i>导览</button><span class="divider"></span>
+ <button id="prevPage" title="上一页"><i data-i="back"></i></button><span id="pageNo"></span><button id="nextPage" title="下一页"><i data-i="next"></i></button></div>
+ <div class="zoom"><button id="fit"><i data-i="fit"></i>适应宽度</button><span class="divider"></span><button id="minus" aria-label="缩小">−</button><button id="scale" title="重置缩放">100%</button><button id="plus" aria-label="放大">+</button></div>
+ <div class="views"><div class="segment"><button id="continuous">连续</button><button id="single">整页</button></div>
+ <button id="follow"><b></b>自动跟随</button><span class="divider"></span>
+ <button id="full" title="全屏"><i data-i="full"></i></button><button id="help" aria-label="快捷键说明"><i data-i="help"></i></button></div>
+</div>
+<div id="workspace">
+ <aside><h2><i data-i="list"></i>乐曲段落</h2><div id="sections"></div><h2><i data-i="pages"></i>谱面页码</h2><div id="pageList"></div></aside>
+ <main id="stage" aria-label="乐谱阅读区"><div id="paper"></div></main>
+ <div id="notice" hidden></div><button id="recover" hidden><i data-i="play"></i>开始播放（空格）</button>
+ <button id="resume" hidden><i data-i="return"></i>回到当前播放位置</button>
+</div>
+<footer>
+ <div class="progress"><time id="elapsed">00:00</time><div id="rail"><div id="marks"></div><div id="range"></div><input id="seek" type="range" aria-label="定位播放时间" min="0" step="0.001" value="0"></div><time id="duration"></time></div>
+ <div id="controls">
+  <div class="transport"><button id="prev" title="上一小节"><i data-i="prev"></i></button><button id="play" title="播放"><i data-i="play"></i></button><button id="next" title="下一小节"><i data-i="skip"></i></button></div>
+  <select id="speed" aria-label="播放速度"></select>
+  <div class="loop"><button id="loop" title="开关循环"><i data-i="repeat"></i></button><button id="a">设 A</button><button id="b">设 B</button><button id="clear" title="清除循环">清除</button></div>
+  <span class="divider"></span><div id="presets" aria-label="音源预设"></div>
+  <button id="drawerToggle"><i data-i="mix"></i>混音与微调<i data-i="down"></i></button>
+ </div>
+ <div id="drawer" hidden><div id="gains"></div><div class="adjust">
+  <label><input id="link" type="checkbox">切谱联动音源</label>
+  <label>画面同步微调<input id="offset" type="range" min="-500" max="500" step="5" value="0"><output id="ms"></output></label>
+  <button id="zero">重置</button>
+ </div><div class="offsetHint">负值让刻度线滞后，正值让刻度线提前</div></div>
+</footer>
+<div id="choices" hidden></div>
+<dialog><form method="dialog"><button aria-label="关闭">×</button></form><h3>键盘快捷键</h3><div id="keys"></div></dialog>
+</body></html>

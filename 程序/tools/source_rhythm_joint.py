@@ -36,8 +36,12 @@ POLICY_V3 = deepcopy(POLICY)
 POLICY = {**POLICY_V3, 'version': 4, 'meter_hypothesis_version': 2}
 
 
+POLICY_V4 = deepcopy(POLICY)
+POLICY = {**POLICY_V4, 'version': 5, 'triple_downbeat_coverage': True}
+
+
 def supported_policy(value):
-    return value in (POLICY_V1, POLICY_V2, POLICY_V3, POLICY)
+    return value in (POLICY_V1, POLICY_V2, POLICY_V3, POLICY_V4, POLICY)
 
 
 def normalize(values):
@@ -297,11 +301,20 @@ def decide_joint(parent, arrays, policy=None):
     policy = policy or POLICY
     if not supported_policy(policy):
         raise ValueError('未知联合节拍策略。')
-    if policy in (POLICY_V3, POLICY):
+    if policy in (POLICY_V3, POLICY_V4, POLICY):
         from source_meter_hypotheses import apply_comparison
         result = decide_joint(parent, arrays, policy=POLICY_V2)
         result['joint_rhythm']['policy'] = deepcopy(policy)
-        return apply_comparison(result, arrays, policy['meter_hypothesis_version'])
+        tracks = None
+        if policy == POLICY:
+            from first_generation_meter import evidence_tracks
+            path = Path(parent['evidence_path'])
+            if sha256(path) != parent['evidence_sha256'] or sha256(path.with_suffix('.npz')) != parent['evidence_array_sha256']:
+                raise ValueError('分段覆盖所需的原声证据已改变')
+            with np.load(path.with_suffix('.npz'), allow_pickle=False) as raw:
+                tracks = evidence_tracks(read_json(path), raw)
+        return apply_comparison(result, arrays, policy['meter_hypothesis_version'],
+                                coverage_tracks=tracks, legacy=policy != POLICY)
     validate_observations(parent, arrays)
     previous = parent['result']
     candidates = []

@@ -767,6 +767,14 @@ def export_revision(project_path, output, instruments=None, preserve_audio_from=
     return _export_project_revision(project, output, instruments, preserve_audio_from)
 
 
+def _retire_old_voice_rows(rows, current):
+    if rows.is_symlink() or not current:
+        raise ValueError('逐行谱面目录无效或缺失新谱行')
+    for prior in rows.glob('voice_*.svg'):
+        if prior.name not in current and re.fullmatch(r'voice_\d{3,}_\d{3,}\.svg', prior.name):
+            prior.unlink()
+
+
 def _export_project_revision(project, output, instruments=None, preserve_audio_from=None):
     import soundfile as sf
     output=Path(output)
@@ -938,8 +946,12 @@ def _export_project_revision(project, output, instruments=None, preserve_audio_f
             blocks.extend(readable_notation_blocks(project, regular))
         else:
             blocks.extend(regular[i:i + line_bars] for i in range(0, len(regular), line_bars))
+        # An earlier pass may have used a different pickup or final row.
+        # Only retire generated measure-range files after the new rows exist.
+        row_names = set()
         for measures in blocks:
             first, last = measures[0]['number'], measures[-1]['number']
+            row_names.add(f'voice_{first:03}_{last:03}.svg')
             svg = render_row(project, measures, instrument == 'guitar')
             # 最小拍轴与词音伴奏修复：新增在拼接钢琴SVG之前解析原生宽度；嵌套SVG不能用字符串截断解析。
             native_width = ET.fromstring(svg).get('width')
@@ -1010,6 +1022,7 @@ def _export_project_revision(project, output, instruments=None, preserve_audio_f
             intro+=pattern_guide_html(project)
         # 最小拍轴与词音伴奏修复：新增打印时取消屏幕最小宽度，四小节阅读行按纸张宽度排版。
         print_style = '<style>@media print{.score-row>svg{min-width:0!important;max-width:100%!important}.score-row{overflow:visible!important}}</style>'
+        _retire_old_voice_rows(folder / 'rows', row_names)
         (folder / 'score.html').write_text(export.html_page(voice['title'] + ' · ' + label, print_style + intro + ''.join(rows)), 'utf-8')
         # 吉他编配规则闭环修复：新增实际调用长段规划并验证可见符号，完整展开页作为附页保留。
         if instrument == 'guitar':

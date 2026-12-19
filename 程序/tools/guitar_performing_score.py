@@ -183,7 +183,7 @@ def coverage(form):
 
 
 def install(score):
-    from accompaniment_export import write_midi,validate_midi,synthesize
+    from accompaniment_export import write_midi,validate_midi
     from accompaniment_vocal_playback import align_samples,write_singing_preview
     from export_timing_revision import write_meter_events
     import soundfile as sf
@@ -195,16 +195,27 @@ def install(score):
     from guitar_pop_arrangement import arrange
     project['guitar_performance_edition']=form
     arrange(project,performance_only=True)
-    track={**project['arrangements']['guitar'],'notes':list(expanded_notes(form,measure_timeline(project)))}
+    guitar = project['arrangements']['guitar']
+    voice = project['accepted_vocal_project']
+    from score_audio_delivery import delivery_parts, validate_delivery_midi, guitar_buffer
+    from accompaniment_analysis import SongClock
+    track, voice, bars = delivery_parts(project)
     folder=path.parent/'guitar/弹唱反复'
     folder.mkdir(exist_ok=True)
     midi=folder/'弹唱反复.mid'
-    write_midi(midi,track,project['accepted_vocal_project'])
+    write_midi(midi,track,voice)
     write_meter_events(midi,measure_timeline(project))
-    if not validate_midi(midi,track,project['accepted_vocal_project'])['valid']:
+    if not validate_midi(midi,track,voice)['valid']:
         raise ValueError('反复谱按原曲顺序展开后，MIDI 的音与谱不一致')
     preview=folder/'preview.wav'
-    audio=synthesize(preview,track,project['accepted_vocal_project'])
+    import math
+    validate_delivery_midi(midi, track, voice, bars)
+    clock = SongClock(voice)
+    origin = clock.audio_origin_seconds
+    frames = math.ceil((clock.seconds(clock.total_ticks)-origin)*22050)
+    rests = guitar.get('instrumental_arrangement_v2', {}).get('rest_intervals', guitar.get('rest_intervals', ()))
+    sf.write(preview, guitar_buffer(track['notes'], clock, frames, rests, 22050, origin), 22050)
+    audio = {'origin_song_seconds':origin}
     original=path.parent/'audio/original_vocals.wav'
     if original.is_file() and (original.parent/'vocal_alignment.json').is_file():
         voice,rate=sf.read(original,always_2d=True,dtype='float32')

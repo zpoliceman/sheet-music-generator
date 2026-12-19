@@ -106,11 +106,11 @@ def _sample(times, values, points, tolerance=None):
                    for offset in offsets], axis=0)
 
 
-def _model_scores(beats, phase, arrays, interval):
+def _model_scores(beats, phase, arrays, interval, count=4):
     # 自动拍层级与首拍盲测：新增首拍精确率与召回率共同检查，避免快拍多报首拍或慢拍漏掉隔组首拍。
     begin, end = interval
     seconds = np.asarray([row['seconds'] for row in beats])
-    labels = (np.asarray([row['beat'] for row in beats]) - 1 + phase) % 4
+    labels = (np.asarray([row['beat'] for row in beats]) - 1 + phase) % count
     selected = (seconds >= begin) & (seconds < end)
     first = seconds[selected & (labels == 0)]
     fps = POLICY['model_frames_per_second']

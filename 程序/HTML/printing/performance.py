@@ -966,6 +966,8 @@ def export(project,form,source,output,width,tempo):
             'els => els.map(e=>Object.fromEntries([...e.attributes].map(a=>[a.name,a.value])))')
         checked_rhythm = verify_action_rhythm(lines,bars,project['arrangements']['guitar'])
         path.write_text(page.content(),'utf8')
+        from score_follow_capture import capture
+        capture(page, output, 'guitar')
         page.pdf(path=str(pdf),prefer_css_page_size=True,print_background=True);browser.close()
     check['lyrics'].extend(grouped_lyric_indices(project['accepted_vocal_project'],check['cues']))
     wanted={c['index'] for c in project['accepted_vocal_project']['lyrics']['characters'] if c.get('start_seconds') is not None

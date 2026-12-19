@@ -144,8 +144,24 @@ def derive_expression(shared,vocal,guitar,settings):
         from instrumental_rhythm_v2 import stabilize_instrumental_rhythm_v2
         project = {'shared_analysis': shared, 'accepted_vocal_project': vocal, 'arrangements': {'guitar': result},
                    'instrumental_rhythm_rest_intervals': ranges}
+        # The voice plan verifies the exact attacks and releases of its selected lead.
+        articulation = guitar.get('guitar_voice_plan', {}).get('articulation', {})
+        project['fixed_rhythm_ids'] = (set(articulation.get('core_ids', ())) |
+                                       set(articulation.get('locked_ids', ())) |
+                                       {n['id'] for n in notes if n.get('voice_realization_group')})
         stabilize_instrumental_rhythm_v2(project)
         result = project['arrangements']['guitar']
+        # A relocated fill can change its fret after hand positions were planned.
+        # Recompute the entire path, keeping the actual attacks and releases fixed.
+        if result.get('hand_positions'):
+            errors = validate_playability(result, SongClock(vocal))['errors']
+            if any(e.startswith('sustained_note_outside_planned_hand_position:') for e in errors):
+                from guitar_grip_policy import grip_position_path
+                path = grip_position_path({'fingering_diagrams': [], **result}, vocal)
+                if not path['valid']:
+                    raise ValueError('器乐节奏调整后无法规划手位：' + str(path))
+                result['hand_positions'] = path['positions']
+                report['replanned_positions'] = fingerprint(path['positions'])
         report['instrumental_rhythm_v2'] = project['instrumental_rhythm_v2']
         report['result_note_count'] = len(result['notes'])
     return result,report
@@ -230,6 +246,8 @@ def validate_expression(shared,vocal,guitar,replay=False):
         if fingerprint(vocal)!=info['vocal_sha256'] or fingerprint(parent['accepted_vocal_project'])!=info['vocal_sha256']:
             errors.append('instrumental_expression_vocal_changed')
         rebuilt,report=derive_expression(shared,vocal,base,settings)
+        if 'replanned_positions' in report and rebuilt['hand_positions'] != guitar['hand_positions']:
+            errors.append('instrumental_expression_hand_positions_changed')
         if fingerprint(base['notes'])!=info['source_notes_sha256'] or fingerprint(guitar['notes'])!=info['result_notes_sha256']:
             errors.append('instrumental_expression_note_fingerprint_changed')
         if fingerprint(rebuilt['notes'])!=fingerprint(guitar['notes']) or fingerprint(rebuilt['attack_events'])!=fingerprint(guitar['attack_events']) or fingerprint(report)!=fingerprint(info['report']):

@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "unit_ticks": 120,
+  "patterns": [
+    {"id":"P4_SPARSE_PAD", "meters":["4/4"], "groups":[4,4,4,4], "energy":0.12, "pedal":"block", "left":"0:B 8:F", "right":"0:D 8:T"},
+    {"id":"P4_BROKEN_8", "meters":["4/4"], "groups":[4,4,4,4], "energy":0.34, "pedal":"arpeggio", "left":"0:B 2:F 4:O 8:B 10:F 12:O", "right":"0:L 2:M 4:H 6:M 8:L 10:M 12:H 14:M"},
+    {"id":"P4_SEMI_BROKEN", "meters":["4/4"], "groups":[4,4,4,4], "energy":0.52, "pedal":"arpeggio", "left":"0:B 8:F", "right":"0:D 2:L 4:D 6:M 8:D 10:L 12:D 14:M"},
+    {"id":"P4_STEADY_COMP", "meters":["4/4"], "groups":[4,4,4,4], "energy":0.46, "pedal":"block", "left":"0:B 8:F", "right":"0:D 4:T 8:D 12:T"},
+    {"id":"P4_SYNC_GROOVE", "meters":["4/4"], "groups":[4,4,4,4], "energy":0.64, "pedal":"syncopated", "left":"0:B 8:F", "right":"0:T 3:D 6:T 10:D 12:T 14:D"},
+    {"id":"P4_CHORUS_DRIVE", "meters":["4/4"], "groups":[4,4,4,4], "energy":0.88, "pedal":"block", "left":"0:B 4:F 6:O 8:B 12:F", "right":"0:Q 4:T 6:D 8:T 12:T 14:D"},
+    {"id":"P4_SLOW_FLOW_16", "meters":["4/4"], "groups":[4,4,4,4], "energy":0.49, "pedal":"arpeggio", "max_bpm":74, "left":"0:B 4:F 8:O 12:F", "right":"0:L 1:M 2:H 3:M 4:L 5:M 6:H 7:M 8:L 9:M 10:H 11:M 12:L 13:M 14:H 15:M"},
+
+    {"id":"P3_WALTZ_BASIC", "meters":["3/4"], "groups":[4,4,4], "energy":0.22, "pedal":"block", "max_bpm":125, "left":"0:B", "right":"4:D 8:T"},
+    {"id":"P3_WALTZ_FLOW", "meters":["3/4"], "groups":[4,4,4], "energy":0.45, "pedal":"arpeggio", "max_bpm":125, "left":"0:B 4:F 8:O", "right":"0:L 2:M 4:H 6:M 8:D 10:M"},
+    {"id":"P3_WALTZ_FAST", "meters":["3/4"], "groups":[4,4,4], "energy":0.32, "pedal":"fast", "above_bpm":125, "left":"0:B", "right":"0:D 8:M"},
+    {"id":"P3_WALTZ_CHORUS", "meters":["3/4"], "groups":[4,4,4], "energy":0.82, "pedal":"block", "left":"0:B 8:F", "right":"0:T 4:D 8:T"},
+
+    {"id":"P68_FLOW", "meters":["6/8"], "groups":[6,6], "energy":0.31, "pedal":"arpeggio", "left":"0:B 6:F", "right":"0:L 2:M 4:H 6:D 8:M 10:H"},
+    {"id":"P68_CHORUS", "meters":["6/8"], "groups":[6,6], "energy":0.79, "pedal":"block", "left":"0:B 6:F", "right":"0:T 4:M 6:T 10:H"},
+
+    {"id":"P2_PAD", "meters":["2/4"], "groups":[4,4], "energy":0.27, "pedal":"block", "left":"0:B", "right":"0:D 4:M"},
+    {"id":"P48_FLOW", "meters":["4/8"], "groups":[4,4], "energy":0.32, "pedal":"arpeggio", "left":"0:B 4:F", "right":"0:L 2:M 4:D 6:H"},
+    {"id":"P2_48_PULSE", "meters":["2/4","4/8"], "groups":[4,4], "energy":0.81, "pedal":"block", "left":"0:B 4:F", "right":"0:T 4:T 6:M"}
+  ]
+}

@@ -372,13 +372,13 @@ def _release(curve, row, limit):
     return min(limit,float(t[min(len(t)-1,right-1)]) + float(np.median(np.diff(t))))
 
 
-def _polyphonic_melody(bindings, clock, sections, gate, cache_dir, expected_cache_sha256):
+def _polyphonic_melody(bindings, clock, sections, gate, cache_dir, expected_cache_sha256, **options):
     from voice_decomposition_v3 import analyze_sections
 
     ir = analyze_sections(bindings, sections, gate, clock,
                           cache_dir=None if cache_dir is False else cache_dir,
                           allow_basic_pitch=cache_dir is not False,
-                          expected_cache_sha256=expected_cache_sha256)
+                          expected_cache_sha256=expected_cache_sha256, **options)
     if ir is None:
         return None
     by_id = {section['section_id']: section for section in sections}
@@ -415,12 +415,19 @@ def _polyphonic_melody(bindings, clock, sections, gate, cache_dir, expected_cach
 
 
 def extract_melody(shared, vocal, guitar, gate, sources=None, *, source_dir=None, cache_dir=None,
-                   expected_cache_sha256=None):
+                   expected_cache_sha256=None, voice_policy_version="3.2", ymt3_policy="auto",
+                   strum_context=None):
+    import os
+    if ymt3_policy not in ("required", "auto", "off"):
+        raise ValueError("未知转录策略")
+    enabled = ymt3_policy != "off"
+    if enabled:
+        expected_cache_sha256 = os.environ.get("SMG_YOURMT3_EXPECTED") or expected_cache_sha256
     bindings = resolve_sources(shared,sources,source_dir) if sources is not None else gate['source_bindings']
     clock = SongClock(vocal) if 'timing' in vocal else None
     sections = list(instrument_sections(shared, clock)) if clock is not None else []
     if sections:
-        if not {'other', 'accompaniment'} <= bindings.keys():
+        if enabled and not {'other', 'accompaniment'} <= bindings.keys():
             from polyphonic_ir_v3 import load_ymt3_cache
 
             original = shared.get('input_binding', {}).get('sources', {})
@@ -428,7 +435,12 @@ def extract_melody(shared, vocal, guitar, gate, sources=None, *, source_dir=None
             # validate the expected cache if its filename is known and present.
             load_ymt3_cache({**original, **bindings}, None if cache_dir is False else cache_dir,
                             expected_sha256=expected_cache_sha256)
-        polyphonic = _polyphonic_melody(bindings, clock, sections, gate, cache_dir, expected_cache_sha256)
+        polyphonic = _polyphonic_melody(bindings, clock, sections, gate, cache_dir, expected_cache_sha256,
+                                        voice_policy_version=voice_policy_version, use_ymt3=enabled,
+                                        strum_context=strum_context)
+        if ymt3_policy == "required" and (not polyphonic or
+                polyphonic["polyphonic_ir"]["source_backend"] != "polyphonic_v3_ymt3"):
+            raise ValueError("未使用指定的 YourMT3+ 转录")
         if polyphonic is not None:
             return polyphonic
     track, cache = _cache(shared,guitar,bindings,source_dir,cache_dir)

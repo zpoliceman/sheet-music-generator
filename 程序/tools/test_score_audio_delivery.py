@@ -77,7 +77,7 @@ class ScoreAudioDeliveryTests(unittest.TestCase):
                              ('instrumental_melody', 'harmony', 'bass', 'instrumental_melody'))
             self.assertTrue(melody['melody_accent'])
             self.assertFalse(second_string['melody_accent'])
-            for n, band in zip((melody, second_string, bass, soft), ((118, 126), (40, 50), (54, 62), (82, 94))):
+            for n, band in zip((melody, second_string, bass, soft), ((118, 126), (74, 84), (80, 88), (92, 102))):
                 self.assertTrue(band[0] <= n['velocity'] <= band[1])
             self.assertEqual(group[(1800, 1)]['end_tick'], shift + 1920)
 
@@ -222,6 +222,80 @@ class ScoreAudioDeliveryTests(unittest.TestCase):
                 self.assertEqual(np.argmax(np.abs(got[:, 0])), expected)
                 self.assertEqual(np.count_nonzero(got), 2)
                 np.testing.assert_array_equal(got[expected], signal[2000])
+
+
+
+class BassDeliveryTests(unittest.TestCase):
+    def make(self, rest=False):
+        from instrumental_arrangement_v2 import _voice_policy, _digest
+        notes = [note('one', 0, 2040, 6, 0, 40, 'bass', source='instrumental_arrangement_v2'),
+                 note('two', 1920, 2280, 6, 0, 40, 'bass', source='instrumental_arrangement_v2')]
+        p = project_with(notes)
+        g = p['arrangements']['guitar']
+        sec = dict(section_id='s', start_tick=0, end_tick=3840, section_status='analyzed_active')
+        stops = [dict(start_tick=1920, end_tick=3840)] if rest else []
+        gate = dict(texture_onset_intervals=[sec], rest_intervals=stops)
+        melody = dict(polyphonic_ir=dict(sections=[sec]))
+        policy = _voice_policy(gate, version='3.2', accompaniment_policy_version='3.3')
+        e = dict(input_binding_digest='x', gate=gate, melody=melody, digest=_digest(['x',gate,melody,policy]), **policy)
+        g['instrumental_voice_replay'] = dict(instrumental_evidence=e)
+        g['instrumental_arrangement_v2'] = dict(accompaniment_policy_version='3.3', evidence_digest=e['digest'],
+                                               rest_intervals=stops)
+        return p
+
+    def test_both_repeat_routes_recheck_duration_and_rest(self):
+        for rest in (True, False):
+            p = self.make(rest)
+            plan = {'blocks':[dict(canonical_first=1,length_bars=1,occurrences=[dict(first=1),dict(first=2)]),
+                              dict(canonical_first=3,length_bars=1,occurrences=[dict(first=3)])]}
+            expected = [1920] if rest else [1920,2280]
+            for edition in (False, True):
+                if edition:
+                    row = dict(notes=[dict(at=0,length=1920,string=6,fret=0,pitch=40,velocity=78)])
+                    set_performance_edition(p,[row,row,dict(notes=[])])
+                out = audio.expanded_notes(p,print_plan=plan)
+                self.assertEqual([n['end_tick'] for n in out],expected)
+                self.assertTrue(all(86<=n['velocity']<=92 and n['natural_bass'] for n in out))
+
+    def test_exclusions_and_invalid_digest(self):
+        p = self.make()
+        g = p['arrangements']['guitar']
+        g['manual_locked_note_ids'] = ['one']
+        g['attack_events'] = [dict(kind='strum',start_tick=1920)]
+        self.assertTrue(all(80<=n['velocity']<=88 for n in audio.expanded_notes(p)))
+        g['manual_locked_note_ids'] = []
+        g['attack_events'] = []
+        g['pure_strum_sections'] = [dict(section_id='s')]
+        self.assertFalse(any(n.get('natural_bass') for n in audio.expanded_notes(p)))
+        g['instrumental_voice_replay']['instrumental_evidence']['digest']='bad'
+        with self.assertRaises(ValueError):
+            audio.expanded_notes(p)
+
+    def test_decay_and_string_cutoff(self):
+        p = self.make()
+        c = SongClock(p['accepted_vocal_project'])
+        n = audio.expanded_notes(p)[0]
+        old = dict(n, natural_bass=False)
+        def wave(notes):
+            return audio.guitar_buffer(notes,c,26000,[],10000,0)
+        def energy(x):
+            return float(np.sum(x[8500:12500]**2))
+        self.assertGreater(energy(wave([n])),energy(wave([old])))
+        after = dict(old, start_tick=960,end_tick=1400,velocity=0)
+        stop = round(c.seconds(960)*10000)
+        self.assertFalse(np.any(wave([n,after])[stop:]))
+        self.assertFalse(np.any(wave([n])[round(c.seconds(n['end_tick'])*10000):]))
+
+
+    def test_verified_tail_keeps_contiguous_visit_but_stops_at_jump(self):
+        p = self.make()
+        g = p['arrangements']['guitar']
+        g['notes'].pop()
+        g['notes'][0]['verified_ringout'] = True
+        self.assertEqual(audio.expanded_notes(p)[0]['end_tick'],2040)
+        plan = {'blocks':[dict(canonical_first=1,length_bars=1,occurrences=[dict(first=1),dict(first=2)]),
+                          dict(canonical_first=3,length_bars=1,occurrences=[dict(first=3)])]}
+        self.assertEqual(audio.expanded_notes(p,print_plan=plan)[0]['end_tick'],1920)
 
 
 if __name__ == '__main__':

@@ -28,7 +28,11 @@ plan_song_harmony_v2 = partial(decode_harmony, enable_coupling=False, enable_col
 
 def library_sources():
     sources = {}
-    for folder in sorted(LIBRARY.iterdir()):
+    # This regression targets the original 23 projects. Independent releases
+    # have a different folder layout and their own replay tests.
+    audit = LIBRARY.parent/'maintained/Stage4b_正式发布审计.json'
+    cohort = json.loads(audit.read_bytes())['release']['songs']
+    for folder in sorted(LIBRARY/row['song'] for row in cohort):
         if folder.is_dir():
             paths = list(folder.glob("*/score/project.json"))
             if len(paths) != 1:

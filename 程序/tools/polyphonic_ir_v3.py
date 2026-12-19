@@ -113,16 +113,44 @@ def _validate_note(row, view):
     )
 
 
-@lru_cache(maxsize=1)
 def _shipped_digests():
     path = checked_path(CACHE_DIR / 'shipped_sha256.json')
     try:
         with path.open(encoding='utf-8') as source:
-            return json.load(source)
-    except FileNotFoundError:
-        return {}
+            result = json.load(source)
+            if not isinstance(result, dict) or not all(isinstance(x, str) and len(x)==64 for x in result.values()):
+                raise ValueError("invalid shipped digests")
+            return result
     except (OSError, ValueError) as exc:
         raise ValueError(f'无法读取随程序提供的 v3 缓存摘要 {path}') from exc
+
+
+def runtime_cache_dir(value=None):
+    from platform_runtime import yourmt3_paths
+    folder = checked_path(value if value is not None else yourmt3_paths()[2])
+    if folder.is_relative_to(CACHE_DIR.resolve()):
+        raise ValueError("随附多音缓存只读")
+    return folder
+
+
+def validate_transcription(payload, audio=None, *, shipped=False):
+    duration = payload.get("duration_seconds")
+    rate, channels = payload.get("sample_rate"), payload.get("channels")
+    if (type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0
+            or type(rate) is not int or not 8000 <= rate <= 384000
+            or type(channels) is not int or channels not in (1, 2)
+            or audio and (rate, channels, duration) != audio
+            or not math.isfinite(payload.get("side_mid_ratio", 0.))):
+        raise ValueError("转录音频参数不符")
+    tracks = payload["tracks"]
+    if set(tracks) != set(VIEWS) or not any(tracks.values()):
+        raise ValueError("转录视图缺失或全部为空")
+    for view, notes in tracks.items():
+        for note in notes:
+            if (not _validate_note(note, view) or note["end"] > duration + (.5 if shipped else .05)
+                    or note["start"] >= duration + (.5 if shipped else 0) or any(isinstance(v, float) and not math.isfinite(v)
+                                                       for v in note.values())):
+                raise ValueError("转录音符越界或数值无效")
 
 
 def load_ymt3_cache(bindings, cache_dir=None, *, expected_sha256=None):
@@ -131,17 +159,23 @@ def load_ymt3_cache(bindings, cache_dir=None, *, expected_sha256=None):
         return None
     policy = cache_policy(bindings["other"]["sha256"], bindings["accompaniment"]["sha256"])
     key = cache_key(policy)
-    folders = (checked_path(cache_dir), CACHE_DIR) if cache_dir is not None else (CACHE_DIR,)
+    shipped = _shipped_digests().get(key)
+    runtime = runtime_cache_dir(cache_dir)
+    folders = (CACHE_DIR,) if shipped else (runtime,)
     for folder in dict.fromkeys(folders):
         path = checked_path(folder / f"ymt3_v1_{key}.json.gz")
+        if path.parent != folder.resolve():
+            raise ValueError("缓存文件指向目录之外")
         try:
             compressed = path.read_bytes()
         except FileNotFoundError:
+            if shipped or expected_sha256:
+                raise ValueError(f"缺少 SHA-256 已绑定的多音缓存 {path}")
             continue
         except OSError as exc:
             raise ValueError(f"无法读取 v3 多音缓存 {path}") from exc
         digest = hashlib.sha256(compressed).hexdigest()
-        trusted = (_shipped_digests().get(key), expected_sha256)
+        trusted = (shipped, expected_sha256)
         if any(expected is not None and expected != digest for expected in trusted):
             raise ValueError(f"v3 多音缓存 SHA-256 不符 {path}")
         try:
@@ -160,7 +194,11 @@ def load_ymt3_cache(bindings, cache_dir=None, *, expected_sha256=None):
                 or any(not isinstance(tracks[view], list)
                        or not all(_validate_note(row, view) for row in tracks[view]) for view in VIEWS)):
             raise ValueError(f"v3 多音缓存视图或音符格式无效 {path}")
-        return {**payload, "cache_sha256": digest}
+        # Old offline fixtures contain tracks only. Live inputs always require audio metadata.
+        if "duration_seconds" in payload or bindings["other"].get("path"):
+            # Digest-pinned legacy tracks can include final padded model frames.
+            validate_transcription(payload, shipped=bool(shipped))
+        return {**payload, "cache_sha256": digest, "cache_path": str(path), "shipped": bool(shipped)}
     return None
 
 
@@ -410,7 +448,10 @@ class StereoAnalyzer:
         """Require two peaks with a channel-local release valley between them."""
         if not self.valid or not 21 <= pitch <= 108 or later - earlier < .045:
             return False
-        band = self.bandLc if side == "L" else self.bandRc
+        if side is None:
+            return any(self.has_restrike(pitch, earlier, later, ch) for ch in ("L","R","mid","left","right"))
+        band = {"L": self.bandLc, "R": self.bandRc, "mid": self.bandM,
+                "left": self.bandL, "right": self.bandR}[side]
         pos = pitch - 21
         first = self._bounds(earlier - .025, min(earlier + .08, later - .035))
         valley = self._bounds(earlier + .035, later - .025)
@@ -554,7 +595,21 @@ def is_percussive_artifact(row):
     return share >= .78 and rise < .25 and harmonicity is not None and harmonicity < .12
 
 
-def build_clean_events(observations, spec, rest_intervals=(), *, return_rescue_pool=False):
+def independent_octave(note, low):
+    ratio, energy = note["oct_below_ratio"], note["rel_e"]
+    if note["family"] == "piano" and energy >= .65 and ratio < 1.6:
+        return True
+    views = set(note["views"])
+    rise = note["rise_dom"]
+    stereo = sum(v.startswith("other_") for v in views) >= 2 or len(views) >= 3
+    centered = views == {"other_mid", "acc_mid"} and rise >= .8
+    separate = (rise >= low["rise_dom"] + .16 or abs(note["pan"] - low["pan"]) > .18
+                or rise >= .88 and low["rise_dom"] < .78)
+    return (stereo or centered) and energy >= .24 and ratio < 2.6 and rise >= .5 and separate
+
+
+def build_clean_events(observations, spec, rest_intervals=(), *, return_rescue_pool=False,
+                       voice_policy_version="3.1"):
     """Combine views and optionally return marginal events for sparse-bar review."""
     measured = []
     for row in observations:
@@ -611,6 +666,36 @@ def build_clean_events(observations, spec, rest_intervals=(), *, return_rescue_p
 
     def order(row):
         return row["start"], row["pitch"]
+
+    if voice_policy_version == "3.2":
+        kept = defaultdict(list)
+
+        def partial(row):
+            pitch = row["pitch"]
+            for interval in (12, 24):
+                for low in kept[pitch - interval]:
+                    if (abs(low["start"] - row["start"]) > .06 or abs(low["pan"] - row["pan"]) > .35
+                            or independent_octave(row, low)):
+                        continue
+                    if interval == 12 and row["oct_below_ratio"] >= (1.15 if pitch < 90 else .85):
+                        return True
+                    if (interval == 24 and low["rel_e"] > 2 * row["rel_e"]
+                            and abs(low["pan"] - row["pan"]) <= .18
+                            and row["rise_dom"] <= low["rise_dom"] + .1):
+                        return True
+            return False
+
+        events = []
+        for row in sorted(cleaned, key=lambda n:n["pitch"]):
+            if not row["percussive_artifact"] and row["family"] not in NON_PITCHED_FAMILIES:
+                if partial(row):
+                    continue
+                kept[row["pitch"]].append(row)
+            events.append(row)
+        events.sort(key=order)
+        if return_rescue_pool:
+            return events, sorted((n for n in rescue_pool if not partial(n)), key=order)
+        return events
 
     events = sorted((row for row in cleaned if row["percussive_artifact"]
                      or row["family"] in NON_PITCHED_FAMILIES or not harmonic(row)), key=order)

@@ -41,14 +41,14 @@ def validate_ordered_evidence(meta, arrays):
                 raise ValueError('有序原声向量维度或数值错误')
 
 
-def sample_grid(beats, phase, track, start, end, divisions=2):
+def sample_grid(beats, phase, track, start, end, divisions=2, count=4):
     # 慢拍单位与两曲最小修订：新增统一半拍格；同一段原音按候选单位排列，绝不更改原拍点秒数。
     seconds = np.array([r['seconds'] for r in beats])
     quarters = np.arange(len(seconds), dtype=float)
     grid = np.arange(0., len(seconds) - 1, 1. / divisions)
     at = np.interp(grid, quarters, seconds)
     origin = beats[0]['beat'] - 1 + phase
-    labels = np.rint((grid + origin) * divisions).astype(int) % (4 * divisions)
+    labels = np.rint((grid + origin) * divisions).astype(int) % (count * divisions)
     use = (at >= start) & (at < end)
     return at[use], labels[use]
 
@@ -59,16 +59,16 @@ def cosine_distance(a, b):
     return np.where(norm > 1e-9, np.clip(1 - (a * b).sum(axis=-1) / np.maximum(norm, 1e-9), 0, 1), 0.)
 
 
-def sequence_profile(beats, phase, track, interval):
+def sequence_profile(beats, phase, track, interval, count=4):
     # 慢拍单位与两曲最小修订：新增逐位置攻击和相邻前后音区／音级方向的可复核统计。
     from source_meter_selection import _sample
-    at, labels = sample_grid(beats, phase, track, *interval)
+    at, labels = sample_grid(beats, phase, track, *interval, count=count)
     period = float(np.median(np.diff([r['seconds'] for r in beats])))
     times = track['times']
     profiles = {}
     for key in ('novelty', 'onset_low', 'onset_high', 'rms'):
         values = _sample(times, track[key], at, min(.08, period / 8))
-        profiles[key] = [float(np.mean(values[labels == i])) if np.any(labels == i) else 0. for i in range(8)]
+        profiles[key] = [float(np.mean(values[labels == i])) if np.any(labels == i) else 0. for i in range(2 * count)]
     if not all(key in track for key in VECTOR_KEYS):
         return profiles
     # 慢拍单位与两曲最小修订：新增每个半拍内部的平均音高分布，避免瞬时起音倍频支配整段比较。
@@ -80,7 +80,7 @@ def sequence_profile(beats, phase, track, interval):
         delta = cosine_distance(vectors[lag:, :12], vectors[:-lag, :12])
         profiles['pitch_distance_lag_' + str(lag)] = float(np.mean(delta))
     difference = cosine_distance(vectors[1:, :12], vectors[:-1, :12])
-    profiles['pitch_changes'] = [float(np.mean(difference[labels[1:] == i])) if np.any(labels[1:] == i) else 0. for i in range(8)]
+    profiles['pitch_changes'] = [float(np.mean(difference[labels[1:] == i])) if np.any(labels[1:] == i) else 0. for i in range(2 * count)]
     profiles['registers'] = [[float(np.mean(vectors[labels == i, j])) if np.any(labels == i) else 0.
-                             for j in range(12, 15)] for i in range(8)]
+                             for j in range(12, 15)] for i in range(2 * count)]
     return profiles
