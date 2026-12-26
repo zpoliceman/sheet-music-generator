@@ -3,6 +3,7 @@ from workspace_location import local_path
 import hashlib
 import json
 import math
+import re
 
 class GenerationConflict(ValueError):
     def __init__(self, stage, message, **details):
@@ -35,9 +36,17 @@ def source_matches(record, path, stage, check_cancel=lambda:None):
 
 def check_separation(report_path, mixed, check_cancel=lambda:None):
     import soundfile as sf
+    from separation_v2 import POLICY_V2, report_separation_policy
     stage='分轨→旋律识别';report=read(report_path)
     result=report.get('checks',{}).get('demucs_short_inference',{})
+    try:
+        policy = report_separation_policy(report)
+    except ValueError as exc:
+        raise GenerationConflict(stage, str(exc), report_policy=report.get('separation_policy'),
+                                 step_policy=result.get('separation_policy')) from exc
     require(local_path(result.get('input','')).resolve()==local_path(mixed).resolve(),stage,'分轨报告引用的混音不属于本任务。')
+    if policy == POLICY_V2:
+        return check_separation_v2(result, local_path(mixed), stage, check_cancel)
     duration=sf.info(mixed).duration;outputs=result.get('outputs',{})
     require('vocals' in outputs and len(outputs)>=4,stage,'人声或伴奏分轨未完整生成。',roles=list(outputs))
     for role,path in outputs.items():
@@ -45,6 +54,105 @@ def check_separation(report_path, mixed, check_cancel=lambda:None):
         info=sf.info(path)
         require(info.frames>0 and abs(info.duration-duration)<=.06,stage,'分轨时长与原音不一致，不能继续对齐。',role=role,expected_seconds=duration,actual_seconds=info.duration)
     return {'valid':True,'stage':stage,'duration_seconds':duration,'roles':list(outputs),'musical_accuracy_verified':False}
+
+
+def check_separation_v2(result, mixed, stage, check_cancel):
+    import soundfile as sf
+    from roformer_separate import TARGET_SR, audio_info, standardized_frame_count
+    from separation_v2 import STEM_ROLES
+
+    require(result.get('status') == 'passed', stage, '新版分轨报告没有通过推理检查。')
+    outputs = result.get('outputs')
+    infos = result.get('output_audio_info')
+    require(isinstance(outputs, dict) and set(outputs) == set(STEM_ROLES)
+            and isinstance(infos, dict) and set(infos) == set(STEM_ROLES),
+            stage, '新版分轨报告必须包含五条标准分轨及其音频属性。')
+    require(all(isinstance(path, str) and path for path in outputs.values()),
+            stage, '新版分轨报告包含无效的文件路径。')
+    paths = {role: local_path(path).resolve() for role, path in outputs.items()}
+    require(len(set(paths.values())) == len(STEM_ROLES), stage, '新版分轨的五条音轨必须指向不同文件。')
+    require(result.get('input_sha256') == digest(mixed, check_cancel), stage, '分轨报告的混音摘要与实际文件不同。')
+
+    input_info = sf.info(mixed)
+    frames = standardized_frame_count(input_info.frames, input_info.samplerate)
+    standardized = result.get('standardized_input_info')
+    require(isinstance(standardized, dict)
+            and (standardized.get('samplerate'), standardized.get('channels'), standardized.get('frames'))
+                == (TARGET_SR, 2, frames)
+            and standardized.get('resampled') is (input_info.samplerate != TARGET_SR),
+            stage, '分轨报告记录的标准化输入与原混音不一致。')
+    for role, path in paths.items():
+        check_cancel()
+        require(path.is_file(), stage, '分轨文件缺失。', role=role, path=str(path))
+        info = audio_info(sf.info(path))
+        require((info['format'], info['subtype'], info['samplerate'], info['channels'], info['frames'])
+                == ('WAV', 'FLOAT', TARGET_SR, 2, frames) and frames > 0,
+                stage, '分轨编码、采样率、声道或帧数与新版契约不符。', role=role, actual=info)
+        require(abs(info['duration'] - input_info.duration) <= .06, stage,
+                '分轨时长与原音不一致，不能继续对齐。', role=role)
+        recorded = infos[role]
+        require(isinstance(recorded, dict) and all(recorded.get(key) == value for key, value in info.items()),
+                stage, '分轨报告记录的音频属性与实际文件不同。', role=role)
+        require(recorded.get('sha256') == digest(path, check_cancel), stage, '分轨摘要与实际文件不同。', role=role)
+
+    require_v2_separation_provenance(result, stage)
+    return {'valid': True, 'stage': stage, 'duration_seconds': input_info.duration,
+            'roles': list(outputs), 'musical_accuracy_verified': False}
+
+
+def require_v2_separation_provenance(result, stage):
+    from roformer_separate import (MAX_GAIN_ERROR_DB, MAX_RESIDUAL_DB, MIN_CHANNEL_DB, REQUIRED_ROTARY_VERSION,
+                                   ROFORMER_CKPT_SHA256, ROFORMER_STEM_NAMES, ROFORMER_YAML_SHA256, SEED)
+    from separation_v2 import (DEMUCS_MODEL, DEMUCS_SETTINGS, MAX_CONSERVATION_ERROR, OTHER_CONSERVATION,
+                               demucs_checksum_prefix)
+
+    roformer = result.get('roformer')
+    subsplit = result.get('subsplit')
+    require(isinstance(roformer, dict) and roformer.get('ckpt_sha256') == ROFORMER_CKPT_SHA256
+            and roformer.get('yaml_sha256') == ROFORMER_YAML_SHA256
+            and roformer.get('rotary_embedding_torch') == REQUIRED_ROTARY_VERSION
+            and roformer.get('use_autocast') is False, stage, 'RoFormer 的权重、配置或运行环境记录不符。')
+    require(isinstance(subsplit, dict) and subsplit.get('model') == DEMUCS_MODEL
+            and subsplit.get('other_conservation') == OTHER_CONSERVATION,
+            stage, 'Demucs 子分轨缺少有效的模型或伴奏残差记录。')
+
+    stems = roformer.get('stems')
+    require(isinstance(stems, dict) and set(stems) == set(ROFORMER_STEM_NAMES),
+            stage, '分轨报告缺少 RoFormer 的双输出记录。')
+    for role, labels in ROFORMER_STEM_NAMES.items():
+        stem = stems[role]
+        require(isinstance(stem, dict) and str(stem.get('model_stem')).casefold() in labels
+                and stem.get('sha256') == result['output_audio_info'][role]['sha256'],
+                stage, 'RoFormer 输出标签或摘要与分轨文件不符。', role=role)
+
+    weights = subsplit.get('demucs_weights')
+    require(isinstance(weights, list) and weights, stage, 'Demucs 子分轨报告缺少离线权重摘要。')
+    for weight in weights:
+        source = weight.get('source', '') if isinstance(weight, dict) else ''
+        sha256 = weight.get('sha256', '') if isinstance(weight, dict) else ''
+        prefix = demucs_checksum_prefix(source)
+        require(prefix and isinstance(sha256, str) and re.fullmatch(r'[a-f0-9]{64}', sha256)
+                and sha256.startswith(prefix), stage, 'Demucs 离线权重的来源或摘要不符。')
+    require(result.get('settings') == DEMUCS_SETTINGS and result.get('random_shift_seed') == SEED,
+            stage, 'Demucs 子分轨的推理参数与新版分轨策略不符。')
+    error = subsplit.get('max_conservation_error')
+    require(finite(error) and 0 <= error < MAX_CONSERVATION_ERROR, stage, 'Demucs 伴奏重建误差超出限值。')
+
+    def require_reconstruction(metrics, channel, *, checked):
+        gain, residual = metrics.get('gain_error_db'), metrics.get('residual_db')
+        require(finite(gain) and finite(residual)
+                and (not checked or (abs(gain) < MAX_GAIN_ERROR_DB and residual <= MAX_RESIDUAL_DB)),
+                stage, 'RoFormer 重建增益或残差超出限值。', channel=channel)
+
+    require_reconstruction(roformer, 'stereo', checked=True)
+    channels = roformer.get('per_channel')
+    require(isinstance(channels, dict) and set(channels) == {'L', 'R'}, stage, 'RoFormer 报告缺少两路声道的检查结果。')
+    for channel, metrics in channels.items():
+        require(isinstance(metrics, dict) and finite(metrics.get('mix_rms_db'))
+                and metrics.get('checked') is (metrics['mix_rms_db'] > MIN_CHANNEL_DB),
+                stage, 'RoFormer 的声道检查记录无效。', channel=channel)
+        require_reconstruction(metrics, channel, checked=metrics['checked'])
+
 
 def check_analysis(path, vocal_audio, check_cancel=lambda:None):
     stage='旋律识别→歌词对齐';analysis=read(path);duration=source_matches(analysis.get('source',{}),vocal_audio,stage,check_cancel)
@@ -185,7 +293,14 @@ def check_delivery(path, check_cancel=lambda:None):
                                           measure_count=len(bars), total_ticks=bars[-1]['end_tick']),
                           harmony=harmonies), vocal, stage, check_cancel)
     else:
-        require_calibrated_source(vocal,shared['input_binding'])
+        if 'vocal_cleanup_v38' in vocal:
+            from instrumental_finalization_v2 import require_project_policy
+            from vocal_cleanup_v38 import predecessor
+            from accompaniment_policy import KEY
+            require_project_policy(project,project['instrumental_arrangement_v2'][KEY])
+            require_calibrated_source(predecessor(vocal),shared['input_binding'])
+        else:
+            require_calibrated_source(vocal,shared['input_binding'])
         from guitar_voice_reduction import require_voice_plan
         require_voice_plan(shared,vocal,guitar)
         check_shared(shared,vocal,stage,check_cancel)

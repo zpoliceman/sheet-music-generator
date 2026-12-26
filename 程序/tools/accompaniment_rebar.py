@@ -127,6 +127,16 @@ def derive_vocal(original, correction):
 
 # 小节划分与拍速层级纠错：新增严格源快照核验；允许确定性的拍层级派生，不放开人声任意编辑。
 def validate_vocal_snapshot(vocal, binding):
+    if 'vocal_cleanup_v38' in vocal:
+        from vocal_cleanup_v38 import predecessor
+        from accompaniment_observations_v38 import bindings
+        try:
+            from harmony_v2_guitar import _digest
+            predecessor(vocal,bindings(dict(input_binding=binding)))
+            # 原工程的完整来源复核在首次生成时执行。离线只核对前驱、分轨、源绑定与派生结果。
+            return vocal['vocal_cleanup_v38']['record'].get('input_binding_digest')==_digest(binding)
+        except (KeyError,TypeError,ValueError):
+            return False
     # 首拍与首尾局部补证：新增最高层局部词音先重放，不能拿纯时间祖先误判新版，也不能仅复制标记绕过来源。
     if vocal.get('first_source_word_correction'):
         try:

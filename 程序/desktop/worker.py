@@ -23,16 +23,19 @@ WORKSPACE = ROOT.parent
 TASKS = WORKSPACE / '可编辑工程'
 from song_files import song_name, publish_song_files
 from score_versions import register as register_score_version
-from returned_catalogue import ROLE_SUFFIXES
+from returned_catalogue import ROLE_SUFFIXES, delivery_label
 from recycle_generated import recycle
 STATE = ROOT / 'test_outputs/desktop'
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
 sys.path.insert(0, str(ROOT / 'tools'))
 from platform_runtime import MODEL_PYTHON as PYTHON, PRINT_PYTHON as WEB_PYTHON
+from platform_runtime import process_group_options, terminate_process_tree, termination_requested
+from accompaniment_policy import CURRENT, supported, uses_motifs, voice_for
 from prepare_audio_input import validate_audio_path
 from workspace_location import local_path
 from generation_contracts import (GenerationConflict, check_separation, check_analysis,
-                                  check_lyrics, check_melody, check_delivery)
+                                  check_lyrics, check_melody, check_delivery, digest)
+from separation_v2 import POLICY_V1, POLICY_V2, STEM_ROLES, SUPPORTED_POLICIES, report_separation_policy
 
 
 def read(path):
@@ -97,6 +100,9 @@ def task_path(value):
 
 def environment():
     env = dict(os.environ)
+    # Only the current request can opt a generation subprocess into a new policy.
+    env.pop('SMG_ACCOMPANIMENT_POLICY_VERSION', None)
+    env.pop('SMG_VOICE_POLICY_VERSION', None)
     env.update(PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1',
                TORCH_HOME=str(ROOT / '.cache/torch'), HF_HOME=str(ROOT / '.cache/huggingface'))
     ffmpeg = list((ROOT / '.tools/ffmpeg').rglob('ffmpeg.exe'))
@@ -191,27 +197,21 @@ class Operation:
         log = Path(log)
         log.parent.mkdir(parents=True, exist_ok=True)
         self.update(self.state['message'], log_path=str(log))
-        with log.open('w', encoding='utf-8') as stream:
+        with termination_requested() as stopped, log.open('w', encoding='utf-8') as stream:
+            self.check_cancel()
             child = subprocess.Popen([str(a) for a in arguments], cwd=ROOT, env={**environment(), **getattr(self, "transcription_env", {})},
-                                     stdout=stream, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+                                     stdout=stream, stderr=subprocess.STDOUT, **process_group_options())
             try:
-                while child.poll() is None:
+                while True:
+                    if stopped():
+                        raise Cancelled('任务收到终止信号，已停止运行。')
                     self.check_cancel()
+                    if child.poll() is not None:
+                        break
                     time.sleep(.25)
             except BaseException:
-                if child.poll() is None:
-                    if os.name == 'nt':
-                        try:
-                            subprocess.run(['taskkill', '/PID', str(child.pid), '/T', '/F'],
-                                           capture_output=True, creationflags=NO_WINDOW, timeout=2)
-                        except subprocess.TimeoutExpired:
-                            child.kill()
-                    else:
-                        child.terminate()
-                    try:
-                        child.wait(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        pass  # The desktop's native job supervisor also ends descendants.
+                # Allow the environment check to close its own RoFormer process group.
+                terminate_process_tree(child, grace_seconds=5)
                 raise
         if child.returncode:
             lines = log.read_text(encoding='utf-8', errors='replace').splitlines()
@@ -306,7 +306,40 @@ def decode_lyrics(data):
     raise ValueError('歌词编码无法读取，请另存为UTF-8文本后重新选择。')
 
 
+def requested_separation_policy(request):
+    action = request.get('action')
+    if action != 'generate':
+        if 'separation_policy' in request:
+            if action in ('resume', 'rearrange'):
+                raise ValueError('续跑或重编任务不能更改已有分轨策略')
+            raise ValueError('只有新建制谱任务可以指定分轨策略。')
+        return None
+    policy = request.get('separation_policy', POLICY_V1)
+    if policy not in SUPPORTED_POLICIES:
+        raise ValueError(f'未知分轨策略 {policy!r}。')
+    return policy
+
+
+def verify_saved_separation(demucs, saved, check_cancel):
+    if not isinstance(saved, dict) or saved.get('demucs_report_sha256') != digest(demucs, check_cancel):
+        raise ValueError('已有分轨报告的 SHA-256 与任务记录不一致，请重新生成。')
+    report = read(demucs)
+    policy = report_separation_policy(report)
+    separation = report['checks']['demucs_short_inference']
+    outputs = separation['outputs']
+    hashes = saved.get('outputs_sha256')
+    if (policy != saved.get('policy') or not isinstance(hashes, dict)
+            or set(hashes) != set(outputs) or (policy == POLICY_V2 and set(outputs) != set(STEM_ROLES))):
+        raise ValueError('已有分轨策略或音轨清单与任务记录不一致，请重新生成。')
+    for role, filename in outputs.items():
+        path = local_path(filename)
+        if not path.is_file() or digest(path, check_cancel) != hashes[role]:
+            raise ValueError(f'已有分轨 {role} 缺失或 SHA-256 与任务记录不一致，请重新生成。')
+    return separation
+
+
 def generate(op):
+    sep_policy = requested_separation_policy(op.request)
     audio = Path(op.request.get('audio', '')).resolve()
     lyrics = Path(op.request.get('lyrics', '')).resolve()
     validate_audio_path(audio)
@@ -324,14 +357,18 @@ def generate(op):
             raise ValueError('缺少程序环境或模型：' + str(required) + '。请先按README配置。')
     with generation_lock():
         identity = datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + uuid.uuid4().hex[:8]
-        folder = TASKS / song_name(audio, WORKSPACE) / identity
+        song = song_name(audio, WORKSPACE)
+        if op.request.get('stage_v3'):
+            song = delivery_label(song)
+        folder = TASKS / song / identity
         folder.mkdir(parents=True, exist_ok=False)
         original = folder / 'inputs' / audio.name
         original.parent.mkdir()
         shutil.copy2(audio, original)
         reference_text = original.parent / 'lyrics.txt'
         reference_text.write_text(text, encoding='utf-8')
-        task = {'schema_version': 1, 'id': identity, 'title': audio.stem, 'status': 'running',
+        task = {'schema_version': 1, 'id': identity, 'title': song if op.request.get('stage_v3') else audio.stem,
+                'status': 'running',
                 'created': datetime.now().isoformat(timespec='seconds'), 'active_request': str(op.path),
                 'inputs': {'audio': str(audio), 'audio_sha256': input_hashes['audio'],
                            'lyrics': str(lyrics), 'lyrics_sha256': input_hashes['lyrics']}, 'folder': str(folder)}
@@ -362,8 +399,19 @@ def generate(op):
             write(path, task)
             demucs = reports / 'demucs.json'
             op.update('2/7 分离原唱和伴奏', 10)
-            op.script('check_environment.py', ['--audio', mixed, '--report', demucs, '--output-dir', folder / 'separated'], reports / '02_separation.log')
+            sep_args = ['--audio', mixed, '--report', demucs, '--output-dir', folder / 'separated']
+            if sep_policy != POLICY_V1:
+                sep_args.extend(['--separation-policy', sep_policy])
+            op.script('check_environment.py', sep_args, reports / '02_separation.log')
             op.contract(reports, check_separation, demucs, mixed)
+            report = read(demucs)
+            if report_separation_policy(report) != sep_policy:
+                raise ValueError('分轨报告使用的策略与生成请求不一致。')
+            separated = report['checks']['demucs_short_inference']
+            task['separation'] = {'policy': sep_policy, 'demucs_report_sha256': digest(demucs, op.check_cancel),
+                                  'outputs_sha256': {role: digest(filename, op.check_cancel)
+                                                     for role, filename in separated['outputs'].items()}}
+            write(path, task)
             summary = folder / 'transcription/summary.json'
             op.update('3/7 识别原唱旋律', 28)
             op.script('rosvot_smoke.py', ['--input', folder / 'separated/vocals.wav', '--output-dir', summary.parent], reports / '03_transcription.log')
@@ -390,21 +438,43 @@ def generate(op):
             raise
 
 
+def requested_accompaniment_policy(request):
+    policy = request.get('accompaniment_policy_version')
+    if policy is None and request.get('action') in ('generate','rearrange'):
+        policy = CURRENT
+    if policy is not None:
+        supported(policy)
+    return policy
+
+
+def check_accompaniment_policy(op, project_path):
+    if requested_accompaniment_policy(op.request):
+        from instrumental_finalization_v2 import require_project_policy
+        ir = require_project_policy(read(project_path),requested_accompaniment_policy(op.request))
+        expected = getattr(op, 'transcription_env', {}).get('SMG_YOURMT3_EXPECTED')
+        if expected and ir['cache_sha256'] != expected:
+            raise ValueError('实印工程与本次转录缓存摘要不同')
+
+
 def prepare_transcription(op, demucs, reports):
     from platform_runtime import yourmt3_paths
     from instrumental_entry_gate import checked_path
     from polyphonic_ir_v3 import CKPT_SHA256, load_ymt3_cache, runtime_cache_dir, validate_transcription
     from polyphonic_transcribe_v3 import inspect_audio
 
-    policy = op.request.get('ymt3_policy', 'auto')
+    version = requested_accompaniment_policy(op.request)
+    policy = op.request.get('ymt3_policy', 'required' if version else 'auto')
     if policy not in ('off', 'required', 'auto'):
         raise ValueError('未知转录策略')
     start = time.monotonic()
-    report = dict(policy=policy, voice_policy_version='3.2', cache_hit=False, cache_path=None,
+    report = dict(policy=policy, voice_policy_version=voice_for(version) if version else '3.2', cache_hit=False, cache_path=None,
                   cache_sha256=None, checkpoint_sha256=None, note_counts={}, actual_backend=None,
                   downgrade_reason=None)
     output = reports / 'polyphonic_transcription_report.json'
     op.transcription_env = {'SMG_YOURMT3_POLICY': policy}
+    if version:
+        op.transcription_env['SMG_ACCOMPANIMENT_POLICY_VERSION'] = version
+        report['accompaniment_policy_version'] = version
     try:
         if policy == 'off':
             return report
@@ -457,10 +527,12 @@ def verify_transcription(project, report, reports):
     backend = ir.get('source_backend', 'legacy')
     report['actual_backend'] = backend
     write(reports/'polyphonic_transcription_report.json', report)
-    if evidence and evidence.get('voice_policy_version') != '3.2':
+    expected_voice = voice_for(report['accompaniment_policy_version']) if report.get('accompaniment_policy_version') else '3.2'
+    if evidence and (evidence.get('voice_policy_version') != expected_voice or
+                     report.get('voice_policy_version',expected_voice) != expected_voice):
         raise ValueError('候选工程声部策略过期')
     if report['cache_sha256'] or report['policy'] == 'required':
-        if (backend != 'polyphonic_v3_ymt3' or ir.get('voice_policy_version') != '3.2'
+        if (backend != 'polyphonic_v3_ymt3' or ir.get('voice_policy_version') != expected_voice
                 or not report['cache_sha256'] or ir.get('cache_sha256') != report['cache_sha256']):
             raise ValueError('实际转录后端、策略或缓存摘要不匹配')
     elif backend == 'polyphonic_v3_ymt3':
@@ -470,6 +542,29 @@ def verify_transcription(project, report, reports):
                 data['shared_analysis']['input_binding']['sources'][name]['sha256'] != binding['sha256']):
             raise ValueError('工程与转录分轨不匹配')
 
+
+
+def saved_joint_decision(request, task_folder):
+    if not request.get('reuse_same_task_observations'):
+        return None
+    if request.get('first_source_decision'):
+        path = Path(request['first_source_decision']).resolve(strict=True)
+        if not path.is_file():
+            raise ValueError('指定的首次节拍决定必须是文件。')
+        return path
+    # 联合决定与最后一次实际执行的补证同目录。重放时由来源层校验文件和内部策略。
+    root = task_folder / 'arrangement/first_source_meter'
+    for parent in (root / 'source_content', root / 'source_resolution', root):
+        path = parent / 'joint_rhythm/decision.json'
+        if path.is_file():
+            version = requested_accompaniment_policy(request)
+            if version and uses_motifs(version):
+                result = read(path).get('result', {})
+                if (result.get('policy', {}).get('grouping_version') != 4
+                        or result.get('joint_rhythm', {}).get('policy', {}).get('version') != 6):
+                    continue
+            return path
+    return None
 
 
 def finish_generation(op, path, task, folder, reports, analysis, phonemes, mixed, demucs):
@@ -490,19 +585,21 @@ def finish_generation(op, path, task, folder, reports, analysis, phonemes, mixed
     if not reused_melody:
         op.script('musical_decode.py', ['--notes', analysis, '--lyrics', phonemes, '--audio', mixed, '--output-dir', vocal, '--report', reports / 'score_export.json', '--audio-report', reports / 'audio_analysis.json', '--title', task['title'], '--subdivision', '4'], reports / '06_melody.log')
     op.contract(reports, check_melody, vocal / 'project.json', analysis, phonemes, mixed)
-    task['melody_preview'] = op.result['melody_preview'] = str(vocal / 'jianpu.html')
+    preview_key = 'candidate_melody_preview' if op.request.get('stage_v3') else 'melody_preview'
+    task[preview_key] = op.result['melody_preview'] = str(vocal / 'jianpu.html')
     write(path, task)
     op.update('7/7 分析和弦，生成吉他伴奏及完整试听', 78)
     report = getattr(op, 'prepared_report', None) or prepare_transcription(op, demucs, reports)
     delivery = folder / 'score'
     arguments=['--vocal-project', vocal / 'project.json', '--demucs-report', demucs, '--analysis-dir', folder / 'arrangement', '--output', delivery, '--guitar-only', '--export-vocal', '--defer-vocal-prototype', '--review-draft']
-    if op.request.get('reuse_same_task_observations'):
-        decision=Path(op.request['first_source_decision']).resolve(strict=True) if op.request.get('first_source_decision') else path.parent/'arrangement/first_source_meter/source_content/joint_rhythm/decision.json'
-        if decision.is_file():arguments += ['--first-source-decision',decision]
+    decision = saved_joint_decision(op.request, path.parent)
+    if decision is not None:
+        arguments += ['--first-source-decision', decision]
     op.script('generate_accompaniment.py', arguments, reports / '07_accompaniment.log')
     project = delivery / 'project.json'
     if not project.is_file() or not (delivery / 'guitar/repeat_plan.json').is_file():
         raise ValueError('生成程序没有产出完整吉他工程，不能报告为成功。')
+    check_accompaniment_policy(op, project)
     verify_transcription(project, report, reports)
     task['candidate_project_path'] = str(project)
     write(path, task)
@@ -515,10 +612,16 @@ def complete_generation(op, path, task, project):
         source = local_path(task['inputs'][key])
         if sha(source) != task['inputs'][key + '_sha256']:
             raise ValueError('处理期间输入文件发生变化，请使用稳定的原文件重试。')
-    task.update(status='generated', project_path=str(project), music_review='automatic_draft_requires_listening')
+    staged = op.request.get('stage_v3')
+    if staged:
+        task.update(status='generated' if task.get('project_path') else 'candidate',
+                    candidate_project_path=str(project),candidate_sha256=sha(project),
+                    candidate_music_review='automatic_draft_requires_listening')
+    else:
+        task.update(status='generated', project_path=str(project), music_review='automatic_draft_requires_listening')
     final_melody = Path(project).parent / 'vocal/score.html'
     if final_melody.is_file():
-        task['melody_preview'] = op.result['melody_preview'] = str(final_melody)
+        task['candidate_melody_preview' if staged else 'melody_preview'] = op.result['melody_preview'] = str(final_melody)
     task.pop('error', None)
     write(path, task)
     text_folder = (project.parent if op.request.get('stage_v3') else publish_song_files(WORKSPACE, task, project))
@@ -526,7 +629,7 @@ def complete_generation(op, path, task, project):
     capo_review = next((issue for issue in read(project).get('automatic_draft',{}).get('issues',[])
                         if issue.get('stage') == 'guitar_capo_choice'), None)
     if capo_review:
-        task['music_review'] = 'guitar_capo_choice'
+        task['candidate_music_review' if staged else 'music_review'] = 'guitar_capo_choice'
         write(path,task)
         op.result['review_report'] = capo_review
         raise ReviewNeeded(capo_review['message']+'\n可在本任务查看备选谱。接受这个夹位后，点导出即可采用。')
@@ -541,9 +644,13 @@ def complete_generation(op, path, task, project):
 
 def resume(op):
     """Reuse verified model results and write every new score/log into a new attempt."""
+    requested_separation_policy(op.request)
     path = task_path(op.request['task_path'])
     task = read_task(path)
     rearrange=op.request.get('action')=='rearrange'
+    if rearrange:
+        from pdf_delivery import check_refresh_request
+        check_refresh_request(WORKSPACE,path)
     if Path(task.get('project_path', '')).is_file() and not rearrange:
         raise ValueError('这个任务已有完整曲谱，请打开预览或直接导出。')
     folder = path.parent
@@ -571,11 +678,15 @@ def resume(op):
         mixed = local_path(processing['path']).resolve()
         if not mixed.is_file() or sha(mixed) != processing['sha256']:
             raise ValueError('实际处理音源已改变，请重新生成。')
+        separation = None
+        if 'separation' in task:
+            separation = verify_saved_separation(demucs, task['separation'], op.check_cancel)
         notes, lyrics = read(analysis), read(phonemes)
         source = local_path(notes['source']['path'])
         if notes['source'] != lyrics['source'] or not source.is_file() or sha(source) != notes['source']['sha256']:
             raise ValueError('旋律与歌词对齐结果不属于同一个人声音源，请重新生成。')
-        separation = read(demucs)['checks']['demucs_short_inference']
+        if separation is None:
+            separation = read(demucs)['checks']['demucs_short_inference']
         if local_path(separation['input']).resolve() != mixed.resolve() or not all(local_path(p).is_file() for p in separation['outputs'].values()):
             raise ValueError('已有分轨文件不完整或不属于本次音源，请重新生成。')
         reference = folder / 'inputs/lyrics.txt'
@@ -606,8 +717,11 @@ def resume(op):
             if candidate.is_file() and not rearrange:
                 try:
                     prior = read(candidate.parent.parent/'reports/polyphonic_transcription_report.json')
-                    if prior['policy'] != op.prepared_report['policy'] or prior['voice_policy_version'] != '3.2':
+                    if (prior.get('accompaniment_policy_version') != op.prepared_report.get('accompaniment_policy_version')
+                            or prior['policy'] != op.prepared_report['policy']
+                            or prior['voice_policy_version'] != op.prepared_report['voice_policy_version']):
                         raise ValueError('旧候选策略不同')
+                    check_accompaniment_policy(op, candidate)
                     verify_transcription(candidate, op.prepared_report, new_reports)
                     final_check = check_delivery(candidate.parent, check_cancel=op.check_cancel)
                     bound = read(candidate)['shared_analysis']['input_binding']
@@ -687,6 +801,10 @@ def export(op, path, project=None):
         raise ValueError('导出格式必须是PDF、JPG或两者。')
     allowed = versions(path)
     project = local_path(project or op.request.get('project_path', task.get('project_path', ''))).resolve()
+    if (op.request.get('stage_v3') and task.get('candidate_project_path')
+            and project==Path(task['candidate_project_path']).resolve()
+            and project.is_relative_to(path.parent.resolve()) and sha(project)==task.get('candidate_sha256')):
+        allowed.append(dict(path=str(project)))
     if project not in [Path(item['path']).resolve() for item in allowed]:
         raise ValueError('请选择默认谱或已在网页保存完成的手型版本后导出。')
     destination = Path(op.request.get('destination', '')).expanduser()
@@ -749,6 +867,7 @@ def export(op, path, project=None):
             (prepared / 'guitar').mkdir(parents=True)
             for name in ('project.json', 'guitar/repeat_plan.json'):
                 shutil.copy2(played.parent / name, prepared / name)
+            check_accompaniment_policy(op, prepared / 'project.json')
             for check in (proof, proof.parent / '实印边界.json'):
                 if check.is_file():
                     shutil.copy2(check, prepared / check.name)
@@ -764,7 +883,9 @@ def export(op, path, project=None):
                     raise ValueError('跟谱坐标暂存失败 '+name)
             if len(coordinates)==1:
                 raise ValueError('跟谱坐标缺少对应分谱')
-            write(stage / 'desktop_export.json', dict(verified, follow_hashes=coordinates, performance_sha256=sha(played),
+            from score_audio_delivery import PLAYBACK_DYNAMICS_VERSION
+            write(stage / 'desktop_export.json', dict(verified, follow_hashes=coordinates,
+                  playback_dynamics_version=PLAYBACK_DYNAMICS_VERSION, performance_sha256=sha(played),
                   route_sha256=sha(played.parent / 'guitar/repeat_plan.json')))
         from listening_clock_queue import pending
         reviewed_project = read(project)
@@ -785,8 +906,9 @@ def export(op, path, project=None):
         from pdf_delivery import publish
         song = song_name(local_path(task['inputs']['audio']), WORKSPACE)
         publish(WORKSPACE, song, target, roles, page_counts=dict(pdfs))
-    task['last_export'] = str(target)
-    write(path, task)
+    if not op.request.get('private_stage') and not stage_v3:
+        task['last_export'] = str(target)
+        write(path, task)
     op.result.update(export_folder=str(target), project_path=str(project), task_path=str(path), title=task['title'])
     # The desktop version index also refreshes the home page. A staged song
     # must stay private until publish_new_v3 installs all three pages.
@@ -820,6 +942,8 @@ def main():
     try:
         op.update('正在准备任务…', 0)
         action = op.request.get('action')
+        if action not in ('generate', 'resume', 'rearrange'):
+            requested_separation_policy(op.request)
         if action == 'generate':
             generate(op)
         elif action in ('resume','rearrange'):

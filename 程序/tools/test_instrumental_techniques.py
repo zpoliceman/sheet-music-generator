@@ -175,9 +175,49 @@ def rendered():
     form=performance_print_view(dict(measures=measures),bars,g)
     form['_grip_windows']=performance.grip_windows(form,bars,g)
     svg=performance.row_svg(dict(starts=[0],length=2,name=''),0,2,form,bars,
-        [SimpleNamespace(sung=False)]*2,[[],[]],[0,0],([],.1,6.,0.),3.,[0.,0.,0.],
-        [{120:16.},{120:15.}],420.,420.,SimpleNamespace(draw=lambda *args:''),0)
+        [SimpleNamespace(sung=False)]*2,[[],[]],[0,0],([],.1,6.,0.),6.,[0.,0.,0.],
+        [{120:16.,240:30.},{120:15.,240:29.}],420.,420.,SimpleNamespace(draw=lambda *args:''),0)
     return raw,final,ET.fromstring(svg),bars,g,events
+
+
+def notation_fixture(pairs, others, *, repeats=1):
+    from score_export import key_definition
+
+    def tab_note(tick, string, fret, finger, duration):
+        result = lead(tick, fret, finger, min(5, string), length=duration)
+        result.update(id=f'{tick}-{string}', string=string, pitch_midi=TUNING[string]+fret)
+        return result
+
+    notes, links = [], []
+    for visit in range(repeats):
+        shift = visit*5760
+        group = [tab_note(shift+t, s, f, int(bool(f)), length) for t, s, f, length in others]
+        for string, kind, (a, b), (f, h) in pairs:
+            left, right = tab_note(a+shift, string, f, int(bool(f)), b-a), tab_note(b+shift, string, h, 2, 240)
+            group += [left, right]
+            links.append(dict(id=f"legato_{a+shift}_{string}", kind=kind, from_note_id=left['id'], to_note_id=right['id'],
+                              string=string, from_fret=f, to_fret=h, from_finger=left['finger'], to_finger=right['finger'],
+                              start_tick=a+shift, target_tick=b+shift, measure=1+3*visit, right_hand_reattack=False))
+        notes.extend(reversed(group) if visit else group)
+    project = score(notes, count=3*repeats, rebarred=True)
+    guitar = project['arrangements']['guitar']
+    guitar.update(instrument='guitar', instrumental_techniques=links)
+    voice = project['accepted_vocal_project']
+    bars = voice['timing']['measure_timeline']
+    voice.update(notation=dict(key=key_definition('C'), jianpu_reference_midi=60), title='六线谱联动检查',
+                 lyric_mapping=dict(mapped_characters=0, character_count=0), lyrics=dict(characters=[]),
+                 tempo_events=[dict(tick=0, bpm=120)],
+                 events=[dict(id=f"r{bar['number']}", measure=bar['number'], kind='rest', type='whole', dots=0,
+                              grace=False, pitch_midi=None, ties=[], start_tick=bar['start_tick'],
+                              end_tick=bar['end_tick'], duration_ticks=1920) for bar in bars])
+    measures = [dict(grips=[dict(at=0, grip=C)], notes=sorted([
+        dict(at=n['start_tick']-b['start_tick'], length=n['end_tick']-n['start_tick'],
+             string=n['string'], fret=n['fret'])
+        for n in notes if b['start_tick'] <= n['start_tick'] < b['end_tick']], key=lambda n: (n['at'], n['string'])))
+                for b in bars]
+    form = dict(measures=measures, blocks=[dict(starts=list(range(0, len(bars), 3)), length=3, name='')],
+                route=[dict(block=0, visit=i) for i in range(repeats)], write_repeated_bars=True)
+    return project, guitar, bars, form
 
 
 class NotationTests(unittest.TestCase):
@@ -238,6 +278,218 @@ class NotationTests(unittest.TestCase):
             page.evaluate("""() => {const t=document.querySelector('[data-technique-id] text');
                                  t.parentNode.parentNode.appendChild(t.cloneNode(true))}""")
             self.assertTrue(technique_collisions(page))
+            browser.close()
+
+    def test_short_double_digit_slides_choose_valid_clearance_in_both_directions(self):
+        from guitar_technique_notation import _placement_clear, technique_group
+        for frets in ((10, 12), (12, 10)):
+            with self.subTest(frets=frets):
+                _, guitar, bars, form = notation_fixture(
+                    [(4, 'slide', (480, 600), frets)], [(540, 3, 0, 60), (540, 5, 0, 60)])
+                staged = performance_print_view(form, bars, guitar)
+                staged['_grip_windows'] = performance.grip_windows(staged, bars, guitar)
+                source = dict(staged['_technique_sources'][0][0], _technique_layout=(('above', 'inside', 0, False),))
+                with self.assertRaisesRegex(ValueError, '字母缺少净空'):
+                    technique_group(source, 50, 63.5, 28, performance=True)
+                svg = ET.fromstring(performance.row_svg(form['blocks'][0], 0, 3, staged, bars,
+                    [SimpleNamespace(sung=False)]*3, [[], [], []], [0,0,0], ([], .1, 6., 0.), 8.,
+                    [0., 0., 0., 0.], [{480:50, 540:56.75, 600:63.5}, {}, {}], 630., 630.,
+                    SimpleNamespace(draw=lambda *args:''), 0))
+                mark = svg.find('.//*[@data-technique-id]')
+                self.assertTrue(_placement_clear(mark, 28, .405))
+                self.assertEqual(verify_techniques([svg], guitar, bars, {1:1, 2:2, 3:3})['marks'], 1)
+
+    def test_simultaneous_marks_and_low_string_rhythm_are_checked_in_chromium(self):
+        from platform_runtime import CHROME
+        from playwright.sync_api import sync_playwright
+
+        cases = (
+            ([(2, 'hammer_on', (480, 600), (0, 1)), (4, 'hammer_on', (480, 600), (0, 2))], [(540, 1, 0, 60)]),
+            ([(6, 'hammer_on', (480, 600), (0, 2))], [(540, 5, 3, 60)]),
+        )
+        with sync_playwright() as tool:
+            browser = tool.chromium.launch(executable_path=CHROME, headless=True)
+            page = browser.new_page()
+            for pairs, others in cases:
+                with self.subTest(pairs=pairs):
+                    project, guitar, bars, form = notation_fixture(pairs, others)
+                    html, *_ = performance.html_document(project, form, bars, 210., '')
+                    raw = render_row(project, bars[:1], guitar=True)
+                    for content in (html, '<section class="score-row">'+raw+'</section>'):
+                        page.set_content(content)
+                        page.evaluate('document.fonts.ready')
+                        self.assertEqual(technique_collisions(page), [])
+                        rows = page.locator('svg:has(>g[data-technique-id]), svg:has(>g[data-shared-tab])')
+                        roots = [ET.fromstring(s) for s in rows.evaluate_all(
+                            'rows=>rows.map(r=>new XMLSerializer().serializeToString(r))')]
+                        self.assertEqual(verify_techniques(roots, guitar, bars, {1:1, 2:2, 3:3})['marks'], len(pairs))
+                    page.set_content(html)
+                    if len(pairs) > 1:
+                        page.evaluate("""() => {
+                            const [a,b]=document.querySelectorAll('[data-technique-id] text');
+                            for(const k of ['x','y'])b.setAttribute(k,a.getAttribute(k));
+                        }""")
+                        self.assertTrue(any(r[1] == 'H' for r in technique_collisions(page)))
+                    else:
+                        page.evaluate("""() => {
+                            const path=document.querySelector('[data-technique-id] path');
+                            const p=path.getPointAtLength(path.getTotalLength()/2);
+                            const beam=path.closest('svg').querySelector('[data-beam-level]');
+                            const stem=path.closest('svg').querySelector('[data-rhythm-tick]');
+                            for(const k of ['y1','y2'])beam.setAttribute(k,p.y);
+                            for(const k of ['x1','x2'])stem.setAttribute(k,p.x);
+                            stem.setAttribute('y1', p.y-2);
+                        }""")
+                        self.assertTrue(any(r[1] == 'line' for r in technique_collisions(page)))
+                        forged = ET.fromstring(page.locator('svg.score-staff').first.evaluate(
+                            'r=>new XMLSerializer().serializeToString(r)'))
+                        self.assertTrue(any('谱面图形相碰' in error for error in read_visible_techniques(forged, guitar)[1]))
+            browser.close()
+
+    def test_shared_visits_with_different_note_order_keep_one_printed_staff(self):
+        project, guitar, bars, form = notation_fixture(
+            [(2, 'hammer_on', (480, 600), (0, 1)), (4, 'hammer_on', (480, 600), (0, 2))], [], repeats=2)
+        form['shared_original_picking'] = 2
+        staged = performance_print_view(form, bars, guitar)
+        self.assertEqual(staged['measures'][0], staged['measures'][3])
+        self.assertEqual(staged['measures'][0]['grips'][0]['grip']['_technique_marks'],
+                         {480:[(2, 0), (4, 0)], 600:[(2, 1), (4, 2)]})
+        html, *_ = performance.html_document(project, form, bars, 210., '')
+        self.assertEqual(html.count('data-technique-id='), 2)
+
+    def test_hidden_letters_and_strokes_fail_svg_and_browser_readback(self):
+        from platform_runtime import CHROME
+        from playwright.sync_api import sync_playwright
+
+        _, final, _, bars, guitar, _ = rendered()
+        with sync_playwright() as tool:
+            browser = tool.chromium.launch(executable_path=CHROME, headless=True)
+            page = browser.new_page()
+            for part, attr, value in (
+                    ('group','style','opacity:0'), ('parent','style','opacity:0.0 !important'),
+                    ('group','visibility','collapse'), ('path','style','stroke:none'),
+                    ('path','stroke-opacity','0.0'), ('group','style','stroke-opacity:0.0'),
+                    ('letter','style','fill:none'), ('letter','fill-opacity','0%'),
+                    ('parent','style','fill-opacity:0.0')):
+                with self.subTest(part=part, attr=attr, value=value):
+                    root = deepcopy(final)
+                    mark = root.find('.//*[@data-technique-id]')
+                    parent = next(n for n in root.iter() if mark in list(n))
+                    node = {'group':mark, 'parent':parent, 'path':mark[0], 'letter':mark[1]}[part]
+                    node.set(attr, value)
+                    with self.assertRaises(ValueError):
+                        verify_techniques([root], guitar, bars, {1:1, 2:2})
+                    page.set_content('<div class="music-row">'+ET.tostring(root,'unicode')+'</div>')
+                    self.assertIn([mark.get('data-technique-id'), 'invisible'], technique_collisions(page))
+            browser.close()
+
+    def test_printed_techniques_clear_midpoint_crosses_and_frets(self):
+        from guitar_print_guides import chart_library
+        from platform_runtime import CHROME
+        from playwright.sync_api import sync_playwright
+        from score_export import key_definition
+
+        cases = (('hammer_on', 4, (0, 2), (0, 2), True, False),
+                 ('pull_off', 4, (2, 0), (2, 0), False, False),
+                 ('slide', 4, (2, 4), (2, 2), True, False),
+                 ('slide', 4, (4, 2), (2, 2), True, True),
+                 ('hammer_on', 1, (0, 2), (0, 2), False, False),
+                 ('pull_off', 6, (2, 0), (2, 0), True, False),
+                 ('slide', 6, (4, 2), (2, 2), True, False))
+        with TemporaryDirectory() as tmp, sync_playwright() as tool:
+            browser = tool.chromium.launch(executable_path=CHROME, headless=True)
+            page = browser.new_page()
+            page.emulate_media(media='print')
+            for kind, string, frets, fingers, cross, crowded in cases:
+                with self.subTest(kind=kind, string=string, crowded=crowded):
+                    begin, stop = (810, 990) if string == 6 else (840, 960)
+                    a = lead(begin, frets[0], fingers[0], min(string, 5), length=stop-begin)
+                    b = lead(stop, frets[1], fingers[1], min(string, 5), length=240)
+                    if string == 6:
+                        for n in (a, b):
+                            n.update(id=f"{n['start_tick']}-6", string=6, pitch_midi=TUNING[6]+n['fret'])
+                    notes = [a, b]
+                    if string > 1:
+                        fret = C['frets'][string-1] if cross else 2
+                        notes.append(lead(900, fret, int(fret > 0), string-1, length=90))
+                    if crowded:
+                        notes.append(lead(900, C['frets'][string+1], 3, string+1, length=90))
+                    project = score(notes, count=3, rebarred=True)
+                    guitar = project['arrangements']['guitar']
+                    guitar.update(instrument='guitar', instrumental_techniques=[
+                        dict(id=f'legato_{begin}_{string}', kind=kind, from_note_id=a['id'], to_note_id=b['id'],
+                             string=string, from_fret=frets[0], to_fret=frets[1],
+                             from_finger=fingers[0], to_finger=fingers[1], start_tick=begin, target_tick=stop,
+                             measure=1, right_hand_reattack=False)])
+                    voice = project['accepted_vocal_project']
+                    bars = voice['timing']['measure_timeline']
+                    voice.update(notation=dict(key=key_definition('C'), jianpu_reference_midi=60),
+                                 title='技巧净空', lyric_mapping=dict(mapped_characters=0, character_count=0),
+                                 lyrics=dict(characters=[]), tempo_events=[dict(tick=0, bpm=120)],
+                                 events=[dict(id=f"r-{bar['number']}", measure=bar['number'], kind='rest',
+                                              type='whole', dots=0, grace=False, pitch_midi=None, ties=[],
+                                              start_tick=bar['start_tick'], end_tick=bar['end_tick'], duration_ticks=1920)
+                                         for bar in bars])
+                    raw = ET.fromstring(render_row(project, bars[:1], guitar=True, guide_charts=chart_library(project)))
+                    print_row = ET.Element(NS+'svg', dict(viewBox='0 0 1200 240', width='1200', height='240'))
+                    tab = raw.find(NS+'g[@data-shared-tab="true"]')
+                    columns = {n['start_tick']: float(tab.find(
+                        f"{NS}g[@data-note-id='{n['id']}']/{NS}text").get('x')) for n in notes}
+                    source, middle, end = (columns.get(t) for t in (begin, 900, stop))
+                    if middle is None:
+                        middle = (source+end)/2
+
+                    def print_x(x):
+                        width = middle-source if x <= middle else end-middle
+                        return 260+(x-middle)*26/width
+
+                    print_row.append(styled_tab(tab, print_x, 50, 0, 1000, True))
+                    ordinary = ('<section class="score-row">'+ET.tostring(raw, 'unicode')+'</section>'
+                                '<div class="music-row">'+ET.tostring(print_row, 'unicode')+'</div>')
+                    measures = [dict(grips=[dict(at=0, grip=C)],
+                                     notes=[dict(at=n['start_tick'], length=n['end_tick']-n['start_tick'],
+                                                 string=n['string'], fret=n['fret']) for n in notes] if i == 0 else [])
+                                for i in range(3)]
+                    form = dict(measures=measures, blocks=[dict(starts=[0], length=3, name='')],
+                                route=[dict(block=0, visit=0)], write_repeated_bars=True)
+                    singing, *_ = performance.html_document(project, form, bars, 210., '')
+                    display = {1:1, 2:2, 3:3}
+                    for tree in (raw, print_row):
+                        self.assertEqual(verify_techniques([tree], guitar, bars, display)['marks'], 1)
+                    for filename, html, selector in (
+                            ('score.html', ordinary, '.music-row>svg'),
+                            ('弹唱谱.html', singing, 'svg.score-staff')):
+                        file = Path(tmp)/filename
+                        file.write_text('<meta charset="utf-8">'+html, encoding='utf-8')
+                        page.goto(file.as_uri())
+                        page.evaluate('document.fonts.ready')
+                        self.assertEqual(technique_collisions(page), [], msg=filename)
+                        markup = page.locator(selector).evaluate_all(
+                            'rows => rows.map(r => new XMLSerializer().serializeToString(r))')
+                        trees = [ET.fromstring(row) for row in markup]
+                        self.assertEqual(verify_techniques(trees, guitar, bars, display)['marks'], 1)
+                        link = page.locator(selector+' [data-technique-id]')
+                        if string == 4 and not crowded:
+                            glyph = page.locator(selector+' [data-note-id="900-3"] text' if filename == 'score.html'
+                                                 else selector+' [data-tab^="1/900/3/"]')
+                            self.assertEqual(glyph.text_content(), '×' if cross else '2')
+                        if string == 1:
+                            self.assertIsNone(link.get_attribute('data-technique-placement'))
+                        elif string == 6 and filename == '弹唱谱.html':
+                            self.assertGreater(page.get_by_text('·', exact=True).count(), 0)
+                        if kind == 'hammer_on' and string == 4 and filename == '弹唱谱.html':
+                            # Restore the pre-fix baseline at the same physical midpoint.
+                            link.evaluate("""g => {
+                                const y=+g.parentNode.querySelectorAll('.tab-string-line')[3].getAttribute('y1');
+                                g.querySelector('text').setAttribute('y', y-4.05);
+                            }""")
+                            self.assertTrue(any(issue[1] == '×' for issue in technique_collisions(page)))
+                    if string == 4 and not crowded:
+                        tampered = deepcopy(print_row)
+                        group = tampered.find('.//*[@data-technique-id]')
+                        group.set('data-technique-placement', 'above' if group.get('data-technique-placement') == 'below' else 'below')
+                        with self.assertRaises(ValueError):
+                            verify_techniques([tampered], guitar, bars, display)
             browser.close()
 
 
@@ -372,7 +624,7 @@ class BindingTests(unittest.TestCase):
             p,_,_=self.seed(folder)
             with patch('instrumental_arrangement_v2.build_entry_gate',return_value={}), \
                  patch('instrumental_arrangement_v2.extract_melody',return_value={}):
-                finish_generated_guitar(p,folder,folder/'可编辑工程')
+                finish_generated_guitar(p,folder,folder/'可编辑工程',voice_policy_version='3.2')
             g=p['arrangements']['guitar']
             self.assertNotIn('instrumental_evidence',g['instrumental_voice_replay'])
         with patch('instrumental_arrangement_v2.build_entry_gate',side_effect=AssertionError('门控')), \
@@ -388,7 +640,7 @@ class BindingTests(unittest.TestCase):
                  patch('instrumental_arrangement_v2.extract_melody',return_value=m):
                 # Force the existing embedded-seed mode so even the temporary
                 # source directory can disappear before replay.
-                finish_generated_guitar(p,folder,folder/'可编辑工程')
+                finish_generated_guitar(p,folder,folder/'可编辑工程',voice_policy_version='3.2')
             g=p['arrangements']['guitar']
             self.assertEqual(len(g['instrumental_techniques']),2)
         def replay(track):

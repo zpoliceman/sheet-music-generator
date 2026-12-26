@@ -96,7 +96,7 @@ def verify_revision(project, verify_source=True):
 def notation_voice(project):
     # 局部两拍过渡听辨修订：新增所有局部声乐绘图共用同一派生事件，歌词／延音跨线重切，实际挂词和音符不变。
     voice=project['accepted_vocal_project'];revision=project.get(KEY)
-    if not revision:return voice
+    if not revision or 'vocal_cleanup_v38' in voice:return voice
     # 局部两拍过渡听辨修订：修改记谱视图同步派生挂词索引，不改变原quantized_notes。
     # return {**voice,'events':revision['events'],'timing':{**voice['timing'],'measure_timeline':revision['measure_timeline']}}
     return {**voice,'events':revision['events'],'lyric_mapping':revision['lyric_mapping'],

@@ -10,6 +10,7 @@ from time import perf_counter
 from accompaniment_arrange import TUNING, grip_info
 from guitar_capo import capo_at, fret_at
 from guitar_rhythm_beams import beat_origin, beat_ticks
+from accompaniment_policy import motif_pitches, uses_precise_plan, uses_v311_plan, verified_motif
 
 
 def containing(rows, tick):
@@ -41,8 +42,8 @@ def phrase_and_accent(notes, bars):
         length = min(1., (n['end_tick']-tick)/beat)
         strength = .46*n['onset_strength'] + .21*n['relative_peak'] + .10*length + .12*down + .11*apex
         accent = strength >= .57
-        n.update(phrase_id=phrase, melody_accent=accent,
-                 velocity=round((94 + 19*strength) if accent else (73 + 28*strength)))
+        n.update(phrase_id=n['phrase_id'] if verified_motif(n) else phrase, melody_accent=accent,
+                 velocity=n.get('source_velocity', round((94 + 19*strength) if accent else (73 + 28*strength))))
         last = n
 
 
@@ -59,6 +60,14 @@ def _positions(strings, cap):
 def _choices(source, capo, limit):
     return tuple((open_pitch+capo+f, s, f) for s, open_pitch in TUNING.items()
                  for f in range((source-open_pitch-capo) % 12, limit+1, 12))
+
+
+def _foreground_hand_cost(lead, choice, capo):
+    pitch, string, fret = choice
+    lower = lead.get('foreground_bass_pitches', ())
+    missed = sum(not any(s != string and p <= pitch - 5 and (not f or not fret or abs(fret - f) <= 4)
+                         for p, s, f in _choices(source, capo, 5)) for source in lower)
+    return .8 * max(0, fret - 5) + (1.55 * max(0, fret - 5) + 12 * missed / len(lower) if lower else 0)
 
 
 @lru_cache(maxsize=32768)
@@ -91,8 +100,29 @@ def _return_fret_cost(origin, passing, final, elapsed, rate):
     return 24 + 3*max(0,abs(back)-rate*elapsed)
 
 
+def _motif_shapes(guitar, leads, limit, *, precise=False):
+    by_capo = defaultdict(list)
+    for n in leads:
+        if verified_motif(n):
+            by_capo[capo_at(guitar,n['start_tick'])].append(n)
+    targets = {}
+    for capo, group in by_capo.items():
+        def shapes(src):
+            return _choices(src,capo,limit)
+        def best_shape(src, pitch):
+            return min((c for c in shapes(src) if c[0] == pitch),key=lambda c:(c[2],c[1]))
+        def cost(src, pitch):
+            fret = best_shape(src,pitch)[2]
+            return abs(src-pitch)/12 + .2*fret + .35*max(0,fret-5) + .65*max(0,53-pitch)
+        rows = [dict(n,source_pitch_midi=n['source_request_pitch_midi']) for n in group]
+        pitches = motif_pitches(rows, lambda s:{x[0] for x in shapes(s)}, cost, precise=precise)
+        for row in rows:
+            targets[row['start_tick']] = best_shape(row['source_pitch_midi'],pitches[id(row)])
+    return targets
+
+
 def plan_positions(guitar, clock, fixed, leads, bars, *, profile=None, profile_sections=(),
-                   preserve_leads=False, voice_policy_version="3.1"):
+                   preserve_leads=False, voice_policy_version="3.1", precise=False):
     """Shortest path at every attack, release and capo change; retained history crosses phrases."""
     if profile is not None:
         profile_started = perf_counter()
@@ -130,6 +160,8 @@ def plan_positions(guitar, clock, fixed, leads, bars, *, profile=None, profile_s
     recall = defaultdict(list)
     rapid_return = {}
     for start, passing, end in zip(leads, leads[1:], leads[2:]):
+        if any(verified_motif(n) for n in (start,passing,end)):
+            continue
         elapsed = clock.seconds(end['start_tick']) - clock.seconds(passing['start_tick'])
         if (start['section_id'] == passing['section_id'] == end['section_id'] and 0 < elapsed <= .25
                 and abs(end['source_request_pitch_midi']-start['source_request_pitch_midi']) <= 4):
@@ -138,6 +170,8 @@ def plan_positions(guitar, clock, fixed, leads, bars, *, profile=None, profile_s
     remember_strings = {start for start,_ in rapid_return.values()}
     for i,n in enumerate(leads):
         for other in leads[i+2:i+5]:
+            if verified_motif(n) or verified_motif(other):
+                break
             if other['section_id']!=n['section_id'] or other['source_attack_seconds']-n['source_attack_seconds']>1.6:
                 break
             delta = other['source_request_pitch_midi']-n['source_request_pitch_midi']
@@ -151,6 +185,7 @@ def plan_positions(guitar, clock, fixed, leads, bars, *, profile=None, profile_s
     costs = {(None,1,()):0.}
     history = []
     limit = min(12, guitar.get('configuration',{}).get('maximum_fret',12))
+    shapes = _motif_shapes(guitar,leads,limit,precise=precise) if voice_policy_version == '3.3' else {}
     rate = min(24, guitar.get('configuration',{}).get('maximum_position_change_frets_per_second',24))
     for t in ticks:
         if profile is not None:
@@ -169,7 +204,8 @@ def plan_positions(guitar, clock, fixed, leads, bars, *, profile=None, profile_s
         keep_history = last_lead and second-last_lead['source_attack_seconds']<=1.6
         sounding = lead or (last_lead if last_lead and t < last_lead['end_tick'] else None)
         remember = lead and t in remember_until
-        same_region = lead and last_lead and last_lead['section_id']==lead['section_id']
+        same_region = (lead and last_lead and last_lead['section_id']==lead['section_id']
+                       and lead.get('motif_id') == last_lead.get('motif_id'))
         previous_source = last_lead['source_request_pitch_midi'] if same_region else None
         source_pitch = lead['source_request_pitch_midi'] if lead else None
         same_phrase = same_region and lead['phrase_id']==last_lead['phrase_id']
@@ -179,6 +215,7 @@ def plan_positions(guitar, clock, fixed, leads, bars, *, profile=None, profile_s
         expected_pitches = fixed_neighbors.get(t,())
         # Constraints on held strings and the capo depend on the destination note.
         available_positions = {}
+        foreground_cost = {}
         for choice in options if lead else {state[0] for state in costs}:
             strings = held
             if sounding:
@@ -189,6 +226,8 @@ def plan_positions(guitar, clock, fixed, leads, bars, *, profile=None, profile_s
                     continue
                 strings += ((s,rel),)
             available_positions[choice] = _positions(strings,20)
+            if lead and 'source_velocity' in lead:
+                foreground_cost[choice] = _foreground_hand_cost(lead, choice, capo)
         # A movement depends on the previous and next hand positions only.
         motion = {}
         next_hands = {pos for positions in available_positions.values() for pos in positions}
@@ -214,15 +253,27 @@ def plan_positions(guitar, clock, fixed, leads, bars, *, profile=None, profile_s
                     continue
                 c = cost
                 if lead:
-                    c += _pitch_cost(choice, old, source_pitch, previous_source)
+                    if lead.get('foreground_id'):
+                        pitch,string,fret = choice
+                        c += 8*abs(pitch-source_pitch)/12 + 5*max(0,string-2) + .08*fret
+                        c += foreground_cost.get(choice, 0.)
+                    elif t in shapes:
+                        target = shapes[t]
+                        # Feasibility (occupied strings, span and speed) always wins.
+                        # Give a turn more latitude than the recurring main attack.
+                        penalty = 120 if lead['motif_role'] == 'primary_attack' else 12
+                        c += (penalty*abs(choice[0]-target[0])/12 + 4*(choice[1]!=target[1])
+                              + .12*choice[2] + .7*max(0, choice[2]-6))
+                    else:
+                        c += _pitch_cost(choice, old, source_pitch, previous_source)
                     # A high phrase often needs one octave of transposition.
                     # Prefer a reachable treble string to dropping a second octave.
-                    if voice_policy_version == "3.2" and source_pitch-choice[0] >= 24:
+                    if voice_policy_version in ("3.2","3.3") and source_pitch-choice[0] >= 24:
                         c += .5 * ((source_pitch-choice[0])//12 - 1)
-                    if same_phrase and old:
+                    if same_phrase and old and t not in shapes:
                         delta = source_pitch - previous_source
                         played = choice[0] - old[0]
-                        if voice_policy_version == "3.2" and 5 <= abs(delta) <= 9 and played != delta:
+                        if voice_policy_version in ("3.2","3.3") and 5 <= abs(delta) <= 9 and played != delta:
                             c += 30 + 180 * (played * delta < 0)
                         c += 4*abs((choice[0]-source_pitch) - (old[0]-previous_source))/12
                     for ref,delta in prior_refs:
@@ -382,7 +433,7 @@ def _texture_phrases(bars, activity, rests, attacks, leads, clock):
     return phrases
 
 
-def _playable_release(t, end, s, fret, pitch, role, adjacent, guitar, positions, pos_ticks):
+def _playable_release(t, end, s, fret, pitch, role, adjacent, guitar, positions, pos_ticks, *, max_span=None):
     """Stop on the last complete sixteenth before a busy string, capo change or incompatible hand."""
     for change in guitar.get('configuration',{}).get('capo_segments',()):
         if t<change['start_tick']<end:
@@ -402,10 +453,100 @@ def _playable_release(t, end, s, fret, pitch, role, adjacent, guitar, positions,
             break
         hand={n['string']:fret_at(n,guitar,q) for n in group}
         hand[s]=fret
-        if grip_info(hand) is None:
+        pressed = [f for f in hand.values() if f > 0]
+        if grip_info(hand) is None or max_span is not None and pressed and max(pressed) - min(pressed) > max_span:
             end=q
             break
     return t+120*((end-t)//120)
+
+
+def foreground_backing(guitar,clock,bars,chords,positions,leads,fixed,backing,snapshot,gate,allowed,changes):
+    """在前景已占用的弦与手位之外，每格优先恢复一个有来源的真实拨弦。"""
+    from accompaniment_plan_v39 import event_rows, onset_slot
+    from accompaniment_plan_v310 import FINE_GRID, onset_slot as precise_slot
+    from accompaniment_plan_v38 import allowed as open_at, backing_limit
+    from accompaniment_policy import uses_v312_plan
+    held = [n for n in leads if n.get('foreground_id') and n['end_tick']-n['start_tick']>480]
+    if not held:
+        return []
+    candidates = defaultdict(list)
+    plan = snapshot['plan']
+    noisy = set(plan.get('replaced_noisy_ids', ()))
+    attacks = set(plan['attacks']) - noisy
+    confirmed = {}
+    protocol8 = uses_v311_plan(snapshot.get('version'))
+    portable = uses_v312_plan(snapshot.get('version'))
+    if protocol8:
+        confirmed = {(r['observation_ref'], 'guitar'): r['start_tick'] for r in plan['guitar_onsets']}
+        confirmed.update(((r['observation_ref'], r['family']), r['start_tick']) for r in plan['bar_alignments'])
+    for n in backing:
+        t, ref = n['start_tick'], n['source_melody_id']
+        if protocol8:
+            if ref in noisy or any(ref == f'observation/{ident}' for ident in noisy):
+                continue
+            if precise_slot(gate,clock,round(n['source_attack_seconds']*1e6),t,grid=FINE_GRID,bounds=(t,t+1)) != t:
+                continue
+        candidates[t].append((n['source_request_pitch_midi'],ref,n['source_attack_seconds']))
+    for n in event_rows(snapshot,clock):
+        if n['family'] not in ('guitar','bass','piano') or n['id'] not in attacks:
+            continue
+        slot = confirmed.get((n['id'], n['family']))
+        t = round(n['start_tick']/120)*120 if slot is None else slot
+        if uses_precise_plan(snapshot.get('version')):
+            if slot is None:
+                t = onset_slot(gate,clock,n['start_us'],t)
+            else:
+                t = precise_slot(gate, clock, n['start_us'], t, grid=FINE_GRID, bounds=(t, t + 1))
+            if t is None:
+                continue
+        if containing(held,t):
+            candidates[t].append((n['pitch'],'observation/'+str(n['id']),n['start_us']/1e6))
+    pos_ticks = [p['tick'] for p in positions]
+    limit = min(12,guitar.get('configuration',{}).get('maximum_fret',12))
+    output = []
+    for t,rows in sorted(candidates.items()):
+        melody = containing(held,t)
+        if not melody or t==melody['start_tick'] or not open_at(gate['timeline_v38'],t):
+            continue
+        interval = containing(allowed,t)
+        chord = containing(chords,t)
+        bar = containing(bars,t)
+        if (not interval or not bar or not chord or not chord.get('frets')
+                or chord.get('sounding_name') in ('N.C.', 'N.C') or
+                min(melody['end_tick'],interval['end_tick'],bar['end_tick'],chord['end_tick'])<t+120):
+            continue
+        if any(containing(gate.get(k,()),t) for k in ('ringout_intervals','rest_intervals','lead_opened_intervals')):
+            continue
+        adjacent = [n for n in fixed+leads if n['start_tick']<t+120 and n['end_tick']>t]
+        if any(n['start_tick']==t for n in adjacent):
+            continue
+        cap = capo_at(guitar,t)
+        ceiling = backing_limit(melody,t)
+        choices = {}
+        for index,(src,ref,seconds) in enumerate(rows):
+            if src>melody['source_request_pitch_midi']-5:
+                continue
+            for p,string,fret in _choices(src,cap,limit):
+                if p>ceiling or abs(src-p)>12 or (string,fret) in choices:
+                    continue
+                role = 'bass' if p<55 and string>=4 else 'harmony'
+                if _playable_release(t,t+120,string,fret,p,role,adjacent,guitar,positions,pos_ticks,
+                                     max_span=4 if portable else None)<t+120:
+                    continue
+                note = dict(id=f'inst38_under_{t}',start_tick=t,end_tick=t+120,string=string,fret=fret,
+                            pitch_midi=p,role=role,velocity=62 if role=='bass' else 54,section=melody['section'],
+                            chord_id=chord['chord_id'],source='instrumental_arrangement_v2',
+                            instrumental_arrangement_v2=True,source_attack_seconds=seconds,
+                            backing_source_id=ref,backing_pitch=src,under_foreground=melody['foreground_id'])
+                cost = ((fret > 5,) if portable else ()) + (abs(src-p),int(t%480==0 and role!='bass'),index,fret)
+                choices[string,fret] = cost,note
+        if choices:
+            options = [item[1] for item in sorted(choices.values(),key=lambda pair:pair[0])]
+            note = options[0]
+            output.append(note)
+            change = changes.setdefault(bar['start_tick'],dict(end=bar['end_tick'],old={},new={}))
+            change['new'][note['id']] = (False,options[1:])
+    return output
 
 
 def add_texture(guitar, bars, leads, fixed, allowed, chords, positions, clock, strums, *,
@@ -425,6 +566,8 @@ def add_texture(guitar, bars, leads, fixed, allowed, chords, positions, clock, s
     phrases=_texture_phrases(bars,activity or (),rests,source_ticks,texture_leads,clock)
     tails={(r['section_id'],r['start_tick']):r for r in ringout}
     slots, signatures=_texture_slots(bars,leads,chords,strums)
+    motif_spans = [(m['start_tick'],m['end_tick']) for m in (enhancement or {}).get('ir',{}).get('motif_voices',())
+                   if any(e.get('foreground') for e in m['events'])]
     inner_attacks = defaultdict(list)
     for voice in inner_voices:
         t = voice['start_seconds']
@@ -487,6 +630,8 @@ def add_texture(guitar, bars, leads, fixed, allowed, chords, positions, clock, s
         rotation=subdivision%max(1,len(inner))
         inner=inner[rotation:]+inner[:rotation]
         pool=([bass] if bass and (strong or sweep) else [])+inner
+        if any(a <= t < z for a,z in motif_spans):
+            pool = [bass] if bass and strong and on_beat else []
         shape=signatures.get(bar['start_tick'])
         slot=shape,t-bar['start_tick']
         if shape and slot in motifs and not strong and not sweep:
@@ -520,6 +665,8 @@ def add_texture(guitar, bars, leads, fixed, allowed, chords, positions, clock, s
             p=TUNING[s]+cap+f
             role='bass' if (s,f)==bass else 'harmony'
             if not sweep and s==last_string and repeats>=2:
+                continue
+            if sounding and sounding.get('foreground_id') and p>sounding['pitch_midi']-5:
                 continue
             if role=='harmony' and sounding and p>sounding['pitch_midi'] and not sweep:
                 continue
@@ -643,12 +790,15 @@ def _complete_texture(guitar, placed, fixed, slots, allowed, chords, positions, 
         for s, f in frets:
             pitch = TUNING[s]+cap+f
             bass = pitch % 12 == chord['bass_pc'] and s >= 4
+            if not bass and any(m['start_tick'] <= t < m['end_tick'] and any(e.get('foreground') for e in m['events'])
+                                for m in ir.get('motif_voices',())):
+                continue
             handover = bar['start_tick'] == t and section['end_tick'] < bar['end_tick']
             if not bass and (s >= root or want_bass and group or handover):
                 continue
             role = 'bass' if bass else 'harmony'
             if any(n['role'] == 'instrumental_melody' and n['start_tick'] <= t < n['end_tick']
-                   and pitch >= n['pitch_midi'] for n in placed):
+                   and pitch >= n['pitch_midi']-(4 if n.get('foreground_id') else 0) for n in placed):
                 continue
             end = _playable_release(t, min(t+240, ceiling), s, f, pitch, role, placed,
                                     guitar, positions, pos_ticks)

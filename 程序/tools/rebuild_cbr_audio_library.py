@@ -15,12 +15,13 @@ import piano_v2_source as legacy
 import score_audio_delivery as audio
 from rebuild_guitar_audio_library import measure
 from score_export import sha256
-from score_follow_build import RUNTIME, read_parts, recompose_audio_revision, entry_metadata
+from score_follow_build import (RUNTIME, read_parts, recompose_audio_revision, entry_metadata,
+                                compose_song_html, song_metadata)
 from score_follow_clock import audit
 from score_follow_sources import iter_sources
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'desktop'))
-from pdf_delivery import _check_installed, _check_follow_files, _safe
+from pdf_delivery import _check_installed, _check_follow_files, _safe, validate_release_bundle
 from returned_catalogue import validate_snapshot
 
 
@@ -141,26 +142,63 @@ def build(output, songs=None, *, published_root=None, audit_root=None, source_ro
         (output/name).write_bytes(json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2).encode())
 
 
-def verify_only(root):
+def _verify_addition(source, root, record, workspace):
+    from publish_new_song import new_entry_html
+    from score_follow_schema import validate
+
+    title = source.title
+    if source.mode != 'release_v33' or not source.timing['full_recording']:
+        raise ValueError(title + ' 缺少完整录音的独立发布绑定')
+    entry = _safe(root, record['entry'])
+    parts = read_parts(entry.parent, {k:v['sha256'] for k,v in record['parts'].items()})
+    for part in parts.values():
+        validate(part, source)
+    expected = new_entry_html(compose_song_html(song_metadata(source), parts)).encode()
+    if sha256(entry) != record['entry_sha256'] or entry.read_bytes() != expected:
+        raise ValueError(title + ' 新曲试听页与十件套或跟谱数据不符')
+    audio_checks(source.paths, source.timing['total_frames'])
+    audio.validate_mp3_cbr_stream(source.paths['piano_audio'], 320)
+    hashes = {role: item['sha256'] for role, item in source.files.items()}
+    for ext in ('.musicxml', '.mxl'):
+        hashes[ext] = sha256(_safe(workspace, f'钢琴工程归档/{title}/{title}_钢琴弹唱谱{ext}'))
+    validate_release_bundle(source.prepared.parent, title, hashes)
+
+
+def verify_only(root, *, audit_root=None, source_root=None):
     root = Path(root).resolve()
     manifest = legacy.manifest_path(root)
     raw = manifest.read_bytes()
     snapshot = json.loads(raw)
     validate_snapshot(snapshot)
     ledger = snapshot['guitar_audio_revisions']
-    if snapshot['version'] != 3 or snapshot['songs'] != 24 or ledger['version'] != 2:
+    if (snapshot['version'] != 3 or snapshot['songs'] < 24 or ledger['version'] != 2
+            or snapshot.get('follow', {}).get('version') != 1):
         raise ValueError('需要完整的 v2 四轨修订')
     rows = rev.verify(ledger, snapshot['files'], root)
     _check_installed(root, snapshot)
     for item in snapshot['follow']['runtime']:
         if item['sha256'] != sha256(RUNTIME/Path(item['path']).name):
             raise ValueError('播放器版本不一致')
-    for record in snapshot['follow']['songs']:
-        title = record['song']
+    records = {r['song']: r for r in snapshot['follow']['songs']}
+    extra_songs = records.keys() - rows.keys()
+    if extra_songs:
+        # The server and the Windows receiver store the same library at different depths.
+        if source_root is None:
+            source_root = (root.parents[1] if root.parts[-2:] == legacy.RECEIVED.parts
+                           else root.parent if root.name == '主机回传' else legacy.ROOT)
+        workspace = Path(source_root).resolve()
+        remaining = extra_songs.copy()
+        for source in iter_sources(songs=extra_songs, published_root=root,
+                                   audit_root=audit_root, source_root=workspace):
+            remaining.remove(source.title)
+            _verify_addition(source, root, records[source.title], workspace)
+        if remaining:
+            raise ValueError('新曲工程未完整核验 ' + str(sorted(remaining)))
+    for title, row in rows.items():
+        record = records[title]
         paths = {i['role']:_safe(root,i['path']) for i in snapshot['files'] if i['song'] == title}
         entry = _safe(root, record['entry'])
         parts = read_parts(entry.parent)
-        row = rows[title]
         hashes = {k:row['new'][k] for k in rev.AUDIO_ROLES_V2}
         _check_follow_files(entry_metadata(entry)['files'], title, paths)
         if (row['entry_sha256'] != sha256(entry) or entry.read_bytes() != recompose_audio_revision(entry, parts, hashes)
@@ -169,7 +207,7 @@ def verify_only(root):
         audio_checks(paths, row['frames'])
     if manifest.read_bytes() != raw:
         raise ValueError('核对期间清单换版')
-    print('通过 24 首、96 条恒定码率音轨及跟谱校验')
+    print(f"通过 {snapshot['songs']} 首、{4 * snapshot['songs']} 条恒定码率音轨及跟谱校验")
 
 
 if __name__ == '__main__':
@@ -185,7 +223,7 @@ if __name__ == '__main__':
     if args.verify_only:
         if args.songs:
             parser.error('--verify-only 检查全库')
-        verify_only(args.published_root)
+        verify_only(args.published_root, audit_root=args.audit_root, source_root=args.source_root)
     else:
         build(args.output, args.songs, published_root=args.published_root,
               audit_root=args.audit_root, source_root=args.source_root)

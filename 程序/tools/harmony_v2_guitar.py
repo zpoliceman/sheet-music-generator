@@ -334,7 +334,8 @@ def apply_harmony_v2_with_grips(project, *, repeat_plan=None, top_k=3, enable_co
     work = deepcopy(project)
     if work.get('harmony_v2'):
         work['harmony_v2'].pop('recovered_measure_timeline', None)
-    if work['accepted_vocal_project'].get('inputs', {}).get('mix_audio_sha256'):
+    if ('vocal_cleanup_v38' not in work['accepted_vocal_project']
+            and work['accepted_vocal_project'].get('inputs', {}).get('mix_audio_sha256')):
         project_score(work)
         apply_decisions(work)
     inputs = _input_digest(work, library, repeat_plan, settings)

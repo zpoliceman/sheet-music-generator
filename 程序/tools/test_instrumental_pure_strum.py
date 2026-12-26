@@ -308,7 +308,7 @@ class AuditTests(TestCase):
             s['measure_textures']=demo['shared_analysis']['measure_textures']
             with patch('instrumental_arrangement_v2.build_entry_gate',return_value=gate), \
                  patch('instrumental_arrangement_v2.extract_melody',return_value=m):
-                finish_generated_guitar(p,folder,folder)
+                finish_generated_guitar(p,folder,folder,voice_policy_version='3.2')
             g=p['arrangements']['guitar']
             self.assertTrue(g['pure_strum_sections'])
             binding=g['instrumental_voice_replay']

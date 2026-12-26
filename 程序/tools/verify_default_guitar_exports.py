@@ -190,7 +190,7 @@ def main():
         evidence = replay_evidence(project['shared_analysis'],voice)
         project_score(project)
         apply_decisions(project)
-        prepare_default_instrumentals(project,source_dir=path.parent,
+        prepare_default_instrumentals(project,source_dir=path.parent,voice_policy_version='3.2',
             repeat_plan={**(route or {}),'instrumental_source_timeline':native})
         if args.full_score:
             from export_timing_revision import _export_project_revision

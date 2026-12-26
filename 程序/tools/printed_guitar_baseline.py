@@ -367,9 +367,26 @@ def _save_rests(measures):
 def _rebuild_bindings(guitar, measures, notes):
     """以纸面来源小节的相对拍位为模板，按每遍真实弦品重新找音。"""
     from collections import defaultdict
+    from accompaniment_policy import uses_v311_plan, uses_v312_plan
+    from default_guitar_song_plan_v27 import SOURCE, is_source_note, refresh_picking_ranges
     from guitar_performance_actions import validate_effective_bindings
     actions, techniques = performance_layers(guitar)
+    protocol8 = uses_v311_plan(guitar.get('default_right_hand_policy_version'))
+    portable = uses_v312_plan(guitar.get('default_right_hand_policy_version'))
+    recorded_kinds = ('source_picking',)
+    extra_fields = ()
+    if portable:
+        from default_guitar_song_plan_v28 import PIANO_ORIGIN, refresh_picking_ranges
+
+        recorded_kinds += (PIANO_ORIGIN,)
+        extra_fields = ('arrangement_origin', 'arrangement_role', 'source_pitch_midi', 'source_octave_shift',
+                        'source_accent', 'piano_to_guitar_ref', 'requires_source_legato', 'source_onset_us')
+    by_visit = {e['start_tick']:e for e in actions if e.get('realization_kind')=='transcribed_strum'}
+    picking_actions = {(e['start_tick'], tuple(e['strings'])): e for e in actions
+                       if e.get('realization_kind') in recorded_kinds}
+    technique_sources = {(t['start_tick'], t['target_tick'], t['string'], t['kind']): t for t in techniques}
     old_notes = {n['id']: n for n in guitar['notes']}
+    actual_notes = {(n['start_tick'], n['string'], n['fret']): n for n in old_notes.values()}
     old_attacks = defaultdict(list)
     for e in guitar.get('attack_events', ()):
         old_attacks[e['start_tick']].append(e)
@@ -379,7 +396,18 @@ def _rebuild_bindings(guitar, measures, notes):
         if n['string'] in group:
             raise ValueError(f'同拍同弦重复起音 {n["id"]}')
         group[n['string']] = n
+        if protocol8:
+            original = actual_notes.get((n['start_tick'], n['string'], n['fret']))
+            if is_source_note(n) and original is None:
+                raise ValueError(f'实印拨弦缺少该遍弦品与拍位的演奏证据 {n["id"]}')
+            for k in ('picking_measure', 'picking_grid', 'picking_stop_tick', 'source_picking_ref', 'source_recovery_ref',
+                      'source_legato_ref', 'verified_lead', 'right_hand_duration_ticks', 'right_hand_duration_source',
+                      *extra_fields):
+                n.pop(k, None)
+                if original is not None and k in original:
+                    n[k] = original[k]
     default, links, attacks = [], [], []
+    legato_targets = set()
     for visit, m in enumerate(measures, 1):
         start, end = m['start'], m['end']
         origin = measures[m['printed_measure']-1]['start']
@@ -390,21 +418,39 @@ def _rebuild_bindings(guitar, measures, notes):
         for index, event in enumerate(events):
             e = dict(event)
             tick = start + e.pop('at')
+            if tick in by_visit:
+                e = dict(by_visit[tick])
+            elif origin!=start and e.get('realization_kind')=='transcribed_strum':
+                raise ValueError(f'第 {visit} 小节缺少该遍逐声扫弦证据')
             strings = e.get('strings', [])
+            recorded = protocol8 and e.get('realization_kind') in recorded_kinds
+            if recorded:
+                actual = picking_actions.get((tick, tuple(strings)))
+                if actual is None:
+                    raise ValueError(f'第 {visit} 小节缺少该遍实奏拨弦证据 {tick}')
+                e = dict(actual)
             group = onsets[tick]
             if any(s not in group for s in strings):
                 raise ValueError(f'第 {visit} 小节动作找不到对应弦音 {tick}')
             ids = [group[s]['id'] for s in strings]
             chord = group[strings[0]].get('chord_id') if strings else next(
                 (h['id'] for h in guitar['readable_harmony'] if h['start_tick'] <= tick < h['end_tick']), None)
-            e.update(id=f'default_action_{visit}_{index}', start_tick=tick, measure=visit,
+            identity = e['id'] if recorded else f'default_action_{visit}_{index}'
+            e.update(id=identity, start_tick=tick, measure=visit,
                      note_ids=ids, chord_id=chord)
             for s in strings:
                 if 'default_action_id' in group[s]:
                     group[s]['default_action_id'] = e['id']
+                if recorded:
+                    group[s].update(default_action_id=e['id'], picking_measure=visit,
+                                    right_hand_duration_ticks=e['action_span_ticks'])
             default.append(e)
             if ids:
-                attacks.append(dict(e))
+                attack = dict(e)
+                if recorded:
+                    attack.update(source=SOURCE, stroke=None, right_hand_duration_source=SOURCE,
+                                  right_hand_duration_ticks=e['action_span_ticks'])
+                attacks.append(attack)
                 gestured[tick].update(strings)
         relations = m.get('techniques')
         if relations is None:
@@ -418,12 +464,24 @@ def _rebuild_bindings(guitar, measures, notes):
             if (not a or not b or a['fret'] != t['from_fret'] or b['fret'] != t['to_fret']
                     or a['end_tick'] != target):
                 raise ValueError(f'第 {visit} 小节技巧端点与实际演奏不符 {tick}')
-            t.update(id=f'default_technique_{visit}_{index}', measure=visit, start_tick=tick, target_tick=target,
+            identity = f'default_technique_{visit}_{index}'
+            if protocol8 and (is_source_note(a) or is_source_note(b)):
+                actual = technique_sources.get((tick, target, s, t['kind']))
+                if not actual or not actual.get('source_legato_ref'):
+                    raise ValueError(f'第 {visit} 小节缺少该遍的技巧来源 {tick}')
+                t['source_legato_ref'] = actual['source_legato_ref']
+                identity = actual['id']
+            t.update(id=identity, measure=visit, start_tick=tick, target_tick=target,
                      from_note_id=a['id'], to_note_id=b['id'], from_finger=a['finger'], to_finger=b['finger'])
             links.append(t)
+            if not t.get('right_hand_reattack'):
+                legato_targets.add(b['id'])
+                if b.get('articulation_origin') == 'left_hand_legato':
+                    b['articulation_ref'] = t['id']
         for at in sorted({n['at'] for n in m['notes']}):
             tick = start + at
-            remaining = {s: n for s, n in onsets[tick].items() if s not in gestured[tick]}
+            remaining = {s: n for s, n in onsets[tick].items()
+                         if s not in gestured[tick] and n['id'] not in legato_targets}
             # A legacy attack may have several simultaneous groups. Match the printed
             # source strings first, then account for revoiced strings of this visit.
             for index, template in enumerate(old_attacks[origin+at]):
@@ -450,6 +508,8 @@ def _rebuild_bindings(guitar, measures, notes):
         guitar['default_pattern_actions'] = default
     if links or 'instrumental_techniques' in guitar:
         guitar['instrumental_techniques'] = links
+    if protocol8:
+        refresh_picking_ranges(guitar)
     validate_effective_bindings(guitar)
 
 
@@ -666,11 +726,13 @@ def editor_project(directory, baseline, *, prepared_project=None):
     from bisect import bisect_right
     from accompaniment_analysis import CHORD_TYPES, SongClock, chord_name
     from accompaniment_arrange import TUNING, grip_info
+    from accompaniment_policy import uses_v311_plan
     from approved_guitar_grips import approved_fingering, chord_key
     from guitar_pattern_selection import describe_source
     from copy import deepcopy
     project = read(directory / 'prepared/project.json') if prepared_project is None else deepcopy(prepared_project)
     guitar = project['arrangements']['guitar']
+    protocol8 = uses_v311_plan(guitar.get('default_right_hand_policy_version'))
     measures = baseline['measures']
     eligible = set(describe_source(project)['eligible_measures'])
     originals = {n['id']: n for n in guitar['notes']}
@@ -717,7 +779,8 @@ def editor_project(directory, baseline, *, prepared_project=None):
                                      sounding_name=name, simplified=False, reason='published_default_grip'))
         for idx, n in enumerate(m['notes']):
             t = m['start'] + n['at']
-            old = originals.get(n.get('source_id')) or by_onset.get((origin+n['at'], n['string'], n['fret']), {})
+            actual = by_onset.get((t, n['string'], n['fret'])) if protocol8 else None
+            old = actual or originals.get(n.get('source_id')) or by_onset.get((origin+n['at'], n['string'], n['fret']), {})
             unchanged = old and old['start_tick'] == t and old['end_tick'] == t+n['length']
             chord = next((h for h in reversed(harmony) if h['start_tick'] <= t < h['end_tick']), None)
             note = dict(old)

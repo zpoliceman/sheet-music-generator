@@ -149,6 +149,10 @@ def project_score(project, registrations=None):
     if registrations is None:
         registrations = (json.loads(CONFIG.read_bytes()) if CONFIG.is_file() else {})
     record = registrations.get(vocal.get('inputs', {}).get('mix_audio_sha256'), {})
+    # A v6 clock already includes the reviewed head and an explicit release
+    # boundary. Keep its measure numbering in all three parts unless rebarred.
+    if not record and vocal.get('source_clock_grouping', {}).get('joint_policy_version') == 6:
+        return False
     if record and record['grid_sha256'] != grid_id(bars):
         raise ValueError('同一录音已换用不同拍轴，需按实际拍位重新对照已导出的听审。')
     g = project['arrangements']['guitar']

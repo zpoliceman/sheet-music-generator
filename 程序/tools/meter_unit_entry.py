@@ -35,7 +35,11 @@ def inspect_unit_decision(project, evidence_path, selection_path, quarter_scale,
     mapping = TempoMap(vocal['timing']['knots'])
     q = np.arange(0., np.ceil(mapping.seconds_to_quarters(meta['duration_seconds'])), 1. / quarter_scale)
     seconds = np.array([mapping.quarters_to_seconds(float(x)) for x in q])
-    tracks = {r['role']: {key: arrays[r['prefix'] + '_' + key] for key in ('times', 'novelty')} for r in meta['tracks']}
+    if grouping_version == 4:
+        from first_generation_meter import evidence_tracks
+        tracks = evidence_tracks(meta, arrays)
+    else:
+        tracks = {r['role']: {key: arrays[r['prefix'] + '_' + key] for key in ('times', 'novelty')} for r in meta['tracks']}
     # 慢拍单位与两曲最小修订：修改只切换明确请求的固定拍序分组器，旧封存决定按原版重放。
     # grouping = group_fixed_pulses(seconds, arrays, tracks)
     grouping = group_fixed_pulses(seconds, arrays, tracks, version=grouping_version)
@@ -145,7 +149,7 @@ def main(argv=None):
     parser.add_argument('--evidence', type=Path, required=True)
     parser.add_argument('--selection', type=Path, required=True)
     parser.add_argument('--quarter-scale', type=float, choices=(.5, 1., 2.), required=True)
-    parser.add_argument('--grouping-version', type=int, choices=(1, 2, 3), default=3)
+    parser.add_argument('--grouping-version', type=int, choices=(1, 2, 3, 4), default=3)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     if args.output.exists():

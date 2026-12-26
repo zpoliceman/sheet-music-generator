@@ -159,10 +159,24 @@ def right_pitches(token, chord, shape, singing=(), *, thin=False):
     return tuple(safe[:1])
 
 
-def melody_octaves(rows, clock, *, voice_policy_version="3.1"):
+def melody_octaves(rows, clock, *, voice_policy_version="3.1", precise=False):
     """以乐句为单位保持旋律方向。只有音域或跳进需要时才改变移八度量。"""
     if not rows:
         return []
+    if voice_policy_version == "3.3":
+        from accompaniment_policy import motif_pitches
+        from itertools import groupby
+        chosen = motif_pitches(rows,lambda s: range(60+s%12,85,12),
+                               lambda s,p:.07*abs(p-71)+.075*abs(p-s),precise=precise)
+        pitches = []
+        # Separate phrase boundaries before the path search. A later guitar
+        # entrance cannot change a repeated phrase's earlier register.
+        for tagged, sequence in groupby(rows, key=lambda n:id(n) in chosen):
+            if tagged:
+                pitches.extend(chosen[id(n)] for n in sequence)
+            else:
+                pitches.extend(melody_octaves(list(sequence),clock,voice_policy_version="3.2"))
+        return pitches
     layers = []
     for i, n in enumerate(rows):
         raw = n["source_pitch_midi"]

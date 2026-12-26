@@ -687,7 +687,7 @@ class LibraryTests(unittest.TestCase):
                 project_score(expected)
                 apply_decisions(expected)
                 route = json.loads((source.parent/'guitar/repeat_plan.json').read_bytes())
-                prepare_default_instrumentals(expected, source_dir=source.parent,
+                prepare_default_instrumentals(expected, source_dir=source.parent,voice_policy_version='3.2',
                                               repeat_plan={**route, 'instrumental_source_timeline':native})
                 with TemporaryDirectory(prefix='harmony-v2-round3-', dir=runtime) as temp:
                     output = Path(temp) / 'score'

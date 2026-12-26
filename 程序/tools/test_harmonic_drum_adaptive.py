@@ -219,7 +219,7 @@ class Arm4Tests(unittest.TestCase):
             shared = refresh_shared(upgraded['shared_analysis'], vocal, (cache.parent,))
             upgraded['shared_analysis'] = shared
             generated = deepcopy(upgraded)
-            finish_generated_guitar(generated, folder, folder)
+            finish_generated_guitar(generated, folder, folder,voice_policy_version='3.2')
             prepare_default_instrumentals(upgraded, source_dir=folder)
             guitar = upgraded['arrangements']['guitar']
             guitar['instrumental_voice_replay'] = deepcopy(binding)

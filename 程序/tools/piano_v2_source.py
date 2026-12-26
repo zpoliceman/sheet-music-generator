@@ -45,6 +45,14 @@ class PianoSongSource:
     midi: dict
     shared_analysis: dict = field(default_factory=dict)
 
+    guitar_actions_v38: list = field(default_factory=list)
+    protocol_leads: list = field(default_factory=list)
+    guitar_performance_v311: dict | None = None
+
+    @property
+    def accompaniment_v38(self):
+        return self.instrumental_arrangement_v2['replay']['evidence'].get('accompaniment_v38',{})
+
     @property
     def audio_origin_seconds(self):
         return self.clock.seconds(0)
@@ -64,6 +72,10 @@ class PianoSongSource:
     @property
     def polyphonic_ir(self):
         return self.instrumental_arrangement_v2["replay"]["evidence"]["melody"]["polyphonic_ir"]
+
+    @property
+    def motif_voices(self):
+        return self.polyphonic_ir.get("motif_voices", [])
 
     @property
     def sections(self):
@@ -326,7 +338,11 @@ def _instrumental(arr, clock, *, bound_analysis=None):
     evidence = arr["replay"]["evidence"]
     melody, gate = evidence["melody"], evidence["gate"]
     ir = melody["polyphonic_ir"]
-    if arr["status"] != "rebuilt" or not ir["sections"] or not (ir.get("cache_sha256") or
+    from accompaniment_policy import KEY, uses_vocal_strum, uses_transcribed_strum
+    empty_vocal = (KEY in arr and uses_vocal_strum(arr[KEY]) and evidence.get(KEY)==arr[KEY]
+                   and ir.get("source_backend")=="polyphonic_v3_ymt3" and ir.get("cache_key")
+                   and not any(ir[k] for k in ("lead_voice","inner_voices","bass_voice","motif_voices")))
+    if arr["status"] != "rebuilt" or (not ir["sections"] and not empty_vocal) or not (ir.get("cache_sha256") or
             (bound_analysis and ir.get("source_backend") == "polyphonic_v3_basic_pitch"
              and bound_analysis == _digest(ir))):
         raise ValueError("缺少已绑定的多声部器乐证据")
@@ -335,12 +351,18 @@ def _instrumental(arr, clock, *, bound_analysis=None):
                for s in ir["sections"] if s["start_tick"] < 0 or s["end_tick"] > clock.total_ticks]
     # All objects here belong to this private deserialisation. Digest fields
     # identify the upstream evidence before clipping, not a replay certificate.
-    for obj in (gate, arr):
+    transcribed = uses_transcribed_strum(arr.get(KEY))
+    if transcribed:
+        from strum_effective_gate import validate
+        if validate(evidence)!=validate(arr):
+            raise ValueError('钢琴与吉他有效门控不符')
+    for obj in ((arr,) if transcribed else (gate,arr)):
         for k in obj:
             if k.endswith("_intervals"):
                 obj[k] = list(_clip(obj[k], clock))
-    gate["texture_attacks"] = [t for t in gate["texture_attacks"]
-                               if clock.seconds(0) <= t < clock.seconds(clock.total_ticks)]
+    if not transcribed:
+        gate["texture_attacks"] = [t for t in gate["texture_attacks"]
+                                   if clock.seconds(0) <= t < clock.seconds(clock.total_ticks)]
     for obj, fields in ((ir, ("sections", "lead_voice", "inner_voices", "bass_voice",
                               "artifacts", "verified_lead_attacks")),
                         (melody, ("notes", "verified_lead_attacks")),
@@ -348,6 +370,15 @@ def _instrumental(arr, clock, *, bound_analysis=None):
         for key in fields:
             obj[key] = list(_clip(obj[key], clock))
     # Previous guitar actions and chord shapes have no role in a piano input.
+    if ir.get('voice_policy_version') == '3.3':
+        from accompaniment_policy import validate_motifs
+        motifs = []
+        for phrase in _clip(ir['motif_voices'], clock):
+            events = list(_clip(phrase['events'], clock))
+            if events:
+                motifs.append(dict(phrase, events=events))
+        ir['motif_voices'] = motifs
+        validate_motifs(ir)
     arr["replay"] = dict(evidence=evidence)
     return clipped
 
@@ -399,32 +430,155 @@ def iter_song_sources(root=ROOT, *, song=None, published_root=None, audit_root=N
         yield _source(title, project, bars, binding, data)
 
 
+def replay_input_digest(analysis,harmony,report,ir,sections,pure):
+    from accompaniment_policy import KEY, uses_precise_plan
+
+    parts = [analysis,harmony,report['pre_classification_leads'],
+             report['replay']['evidence']['melody']['notes'],ir['inner_voices'],sections,pure]
+    if uses_precise_plan(report.get(KEY)) and report.get('vocal_strum_transitions'):
+        parts.append(report['vocal_strum_transitions'])
+    return _digest(parts)
+
+
+def guitar_source_actions(guitar, *, precise=False):
+    from accompaniment_policy import uses_v310_plan, uses_v311_plan, uses_v312_plan
+
+    by_id = {n['id']:n for n in guitar['notes']}
+    fine = uses_v310_plan(guitar.get('default_right_hand_policy_version'))
+    protocol8 = uses_v311_plan(guitar.get('default_right_hand_policy_version'))
+    portable = uses_v312_plan(guitar.get('default_right_hand_policy_version'))
+    if portable:
+        from piano_original_v38 import piano_source_guitar_action, piano_source_guitar_row
+    windows = {b['measure']:b['ranges'] for b in guitar['default_right_hand_plan']['bar_assignments']
+               if b['realization_kind']=='transcribed_strum'} if precise else {}
+    actions = []
+    for event in guitar['default_pattern_actions']:
+        if portable and not piano_source_guitar_action(event):
+            continue
+        if event.get('realization_kind') not in ('transcribed_strum','source_picking'):
+            continue
+        fields = ('id','start_tick','action_span_ticks','pattern_id','realization_kind',
+                  'direction','dynamic','strong','evidence_refs','source_onset_us')
+        if precise:
+            fields += ('strings',)
+        if fine:
+            fields += ('picking_grid',)
+        keys = [by_id[i] for i in event.get('note_ids',())]
+        if portable and not all(piano_source_guitar_row(n) for n in keys):
+            continue
+        row = dict({k:event[k] for k in fields if k in event},pitches=[n['pitch_midi'] for n in keys],
+                   velocities=[n['velocity'] for n in keys])
+        if protocol8 and event['realization_kind'] == 'source_picking':
+            row.update(projection_kind='right_hand_picking',
+                       note_sources=[_guitar_note_source(n, portable=portable) for n in keys])
+        if precise and event['realization_kind']=='transcribed_strum' and event['pattern_id']!='INST_PURE_STRUM':
+            t = event['start_tick']
+            region = next((r for r in windows.get(event['measure'],()) if r[0]<=t<r[1]),None)
+            if region is not None:
+                row['strum_window'] = region
+        actions.append(row)
+    if protocol8:
+        from default_guitar_song_plan_v27 import is_source_note, source_ref
+        from guitar_performance_actions import effective_techniques
+
+        for t in effective_techniques(guitar):
+            n = by_id[t['to_note_id']]
+            if (t.get('right_hand_reattack') is False and is_source_note(n)
+                    and (not portable or all(piano_source_guitar_row(row) for row in (n, by_id[t['from_note_id']])))):
+                actions.append(dict(id=n['id'], start_tick=n['start_tick'],
+                                    action_span_ticks=n['end_tick']-n['start_tick'], pattern_id='SOURCE_PICKING',
+                                    realization_kind='source_picking', projection_kind='left_hand_legato',
+                                    picking_grid=n['picking_grid'], pitches=[n['pitch_midi']], velocities=[n['velocity']],
+                                    evidence_refs=[source_ref(n)], strings=[n['string']],
+                                    note_sources=[_guitar_note_source(n, technique=t, portable=portable)],
+                                    source_legato_from_ref=source_ref(by_id[t['from_note_id']])))
+    if protocol8:
+        actions.sort(key=lambda r: r['start_tick'])
+    return actions
+
+
+def _guitar_note_source(note, technique=None, *, portable=False):
+    record = dict(note_id=note['id'], pitch_midi=note['pitch_midi'], end_tick=note['end_tick'])
+    for key in ('source_picking_ref', 'source_recovery_ref'):
+        if key in note:
+            record[key] = note[key]
+    if technique:
+        record['source_legato_ref'] = technique['source_legato_ref']
+    if portable:
+        record.update({k: note[k] for k in ('source_pitch_midi', 'source_octave_shift') if k in note})
+    return record
+
+
 def _source(title, project, bars, binding, data):
     voice = project["accepted_vocal_project"]
     clock = PianoClock(voice)
     clock.actual_measure_timeline = bars
     harmony = _harmony(project["harmony_v2"], bars, clock.total_ticks)
     report = project["instrumental_arrangement_v2"]
-    from accompaniment_policy import KEY, enabled
+    from accompaniment_policy import (KEY, has_motifs, enabled, voice_for, uses_vocal_strum, uses_transcribed_strum,
+                                       uses_shared_plan, uses_precise_plan, uses_v311_plan)
     evidence = report["replay"]["evidence"]
-    if enabled(report) != enabled(evidence) or (KEY in binding and not enabled(report)):
+    if (enabled(report) != enabled(evidence) or report.get(KEY) != evidence.get(KEY)
+            or KEY in binding and binding[KEY] != report.get(KEY)):
         raise ValueError("钢琴伴奏版本与吉他证据不符")
     if enabled(report):
         if KEY in binding:
             enabled(binding)
         binding[KEY] = report[KEY]
+        if uses_vocal_strum(report[KEY]):
+            from instrumental_finalization_v2 import require_project_policy
+            require_project_policy(project,report[KEY])
+        if has_motifs(report):
+            required = voice_for(report[KEY])
+            if any(x.get('voice_policy_version') != required for x in
+                   (report,evidence,evidence['melody']['polyphonic_ir'])):
+                raise ValueError('钢琴输入的声部版本不符')
+            binding['voice_policy_version'] = required
     binding.update(voice_sha256=_digest(voice), timeline_sha256=_digest(bars),
                    harmony_digest=harmony["source_digest"], evidence_digest=report["evidence_digest"],
                    cache_sha256=report["replay"]["evidence"]["melody"]["polyphonic_ir"]["cache_sha256"])
+    if uses_shared_plan(binding.get(KEY)):
+        replay = project['arrangements']['guitar']['instrumental_voice_replay']
+        protocol = replay['performance_protocol']
+        binding.update(performance_protocol=protocol['version'],protocol_digest=protocol['digest'],
+                       **{k:protocol[k] for k in ('snapshot_digest','shared_plan_digest','observations_digest',
+                                                 'cleanup_digest','music_digest')})
+        if uses_precise_plan(binding.get(KEY)):
+            from instrumental_finalization_v2 import precise_protocol_material
+            binding['protocol_material'] = precise_protocol_material(replay,protocol['fields'])
+    protocol_leads = evidence['melody']['polyphonic_ir']['lead_voice'] if uses_precise_plan(binding.get(KEY)) else []
     clipped = _instrumental(report, clock, bound_analysis=binding.get("analysis_sha256"))
-    if binding.get("full_recording"):
+    if has_motifs(binding):
+        ir = evidence['melody']['polyphonic_ir']
+        binding['motif_sha256'] = _digest([ir['lead_voice'], ir['motif_voices']])
+    if uses_transcribed_strum(binding.get(KEY)):
+        from piano_v2_stage import action_rows
+        binding.update(effective_gate_digest=evidence['effective_gate_digest'],
+                       gate_adjustments_digest=evidence['gate_adjustments_digest'],
+                       strum_actions_digest=_digest(action_rows(report['strum_groups'])))
+    elif binding.get("full_recording"):
         # Preserve real silent audio past the last printed measure. It carries no score notes.
         report["replay"]["evidence"]["gate"]["rest_intervals"] = binding["recording_rests"]
     timing = check_midi(data, clock, bars)
     analysis = project["shared_analysis"]
     features = {key: analysis[key] for key in ("measure_textures", "sections", "phrase_harmony_plan",
                                                "harmony_windows") if key in analysis}
-    return PianoSongSource(title, binding, voice, bars, harmony, report, clock, clipped, timing, features)
+    if uses_shared_plan(binding.get(KEY)):
+        features['sections'] = evidence['accompaniment_v38']['plan']['effective_sections']
+    actions = []
+    guitar_performance = None
+    if uses_shared_plan(binding.get(KEY)):
+        actions = guitar_source_actions(project['arrangements']['guitar'],precise=uses_precise_plan(binding.get(KEY)))
+        binding['guitar_actions_v38_digest'] = _digest(actions)
+        if uses_v311_plan(binding['performance_protocol']):
+            guitar_performance = protocol['fields']
+            if (binding['guitar_actions_v38_digest'] != binding['protocol_material']['metadata']['guitar_actions_v38_digest']
+                    or _digest(binding['protocol_material']) != binding['protocol_digest']):
+                raise ValueError(f"协议 {binding['performance_protocol']} 钢琴输入与原吉他演奏摘要不符")
+        binding['piano_input_digest'] = replay_input_digest(features,harmony,report,ir,ir['sections'],
+                                                             report['pure_strum_sections'])
+    return PianoSongSource(title,binding,voice,bars,harmony,report,clock,clipped,timing,features,actions,protocol_leads,
+                           guitar_performance)
 
 
 def load_export_source(folder):
@@ -474,7 +628,7 @@ def load_export_source(folder):
     ir = melody["polyphonic_ir"]
     if not ir.get("cache_sha256"):
         # Fresh Basic Pitch jobs store their full evidence inside the signed print project.
-        if ir.get("voice_policy_version") not in ("3.1", "3.2") or not ir.get("stream_meta"):
+        if ir.get("voice_policy_version") not in ("3.1", "3.2", "3.3") or not ir.get("stream_meta"):
             raise ValueError("缺少可重放的器乐声部观察")
         binding["analysis_sha256"] = _digest(ir)
     if full_recording:

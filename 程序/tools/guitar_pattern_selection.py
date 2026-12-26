@@ -10,6 +10,7 @@ import re
 
 from accompaniment_arrange import TUNING, grip_info
 from accompaniment_analysis import chord_name
+from accompaniment_policy import uses_v311_plan
 from approved_guitar_grips import approved_fingering
 from guitar_capo import capo_at
 from guitar_performance_actions import outside_intervals, validate_effective_bindings
@@ -24,7 +25,9 @@ POLICY = {'version': 1, 'meter': [4, 4], 'ppq': 480, 'minimum_action_ticks': 120
           'normal_entry_replacement_allowed': False, 'natural_ring_per_string': True}
 VALUE_TICKS = {'quarter': 480, 'eighth': 240, 'sixteenth': 120}
 NOTE_FIELDS = ('id', 'start_tick', 'end_tick', 'pitch_midi', 'string', 'fret', 'finger',
-               'velocity', 'role', 'section', 'chord_id', 'selection_action_id', 'right_hand_token')
+               'velocity', 'role', 'section', 'chord_id', 'selection_action_id', 'right_hand_token',
+               'right_hand_duration_ticks')
+PROTECTED_SOUND = ('pitch_midi', 'string', 'fret', 'start_tick', 'end_tick')
 
 
 @lru_cache(maxsize=1)
@@ -491,6 +494,67 @@ def _handover(guitar, vocal, harmony, intervals, new_action_ids, budget=48):
                     'failure':{k:v for k,v in check.items() if k!='positions'} if not check['valid'] else None}
 
 
+def _natural_release_notation(notes,protected_ids,*,grid=120):
+    return [dict(note_id=n['id'],actual_end_tick=n['end_tick'],notation_end_tick=((n['end_tick']+119)//120)*120)
+            for n in notes if n['id'] in protected_ids and n['start_tick']%120==0 and n['end_tick']%grid
+            and n['end_tick']-n['start_tick']>=120]
+
+
+def _refresh_selection_bindings(guitar, voice, intervals):
+    from accompaniment_policy import uses_v312_plan
+    from default_guitar_song_plan_v27 import rebuild_picking_actions
+    from guitar_finger_continuity import solve_continuous_fingerings
+
+    sounds = {n['id']: n for n in guitar['notes']}
+    affected_ranges = list(intervals)
+    if 'finger_barres' in guitar:
+        kept = []
+        for barre in guitar['finger_barres']:
+            a, z = barre['start_tick'], barre['end_tick']
+            if barre.get('derived') and any(x < z and a < y for x, y in intervals):
+                affected_ranges.append((a, z))
+            else:
+                kept.append(barre)
+        guitar['finger_barres'] = kept
+    affected = {n['id'] for n in sounds.values() if any(a < n['end_tick'] and n['start_tick'] < z
+                                                     for a, z in affected_ranges)}
+    plan = guitar['default_right_hand_plan']
+    if 'supplemental_fingers' in plan:
+        plan['supplemental_fingers'] = {i: f for i, f in plan['supplemental_fingers'].items()
+                                        if i in sounds and i not in affected}
+    options = {}
+    if uses_v312_plan(plan.get('policy_version')):
+        from default_guitar_song_plan_v28 import is_ordinary_note, movement_rate, rebuild_picking_actions
+
+        options = dict(fret_rate=movement_rate(guitar.get('configuration', {})),
+                       movement_notes={n['id'] for n in sounds.values() if is_ordinary_note(n)})
+    solve_continuous_fingerings(guitar, voice, scopes=affected, **options)
+
+    targets = {t['to_note_id'] for t in guitar.get('instrumental_techniques', ())}
+    default = {i: e for e in guitar['default_pattern_actions'] for i in e['note_ids']}
+    selected = {i: e for e in guitar['selected_pattern_actions'] for i in e['note_ids']}
+    for note in sounds.values():
+        ident = note['id']
+        if ident not in targets and note.get('articulation_origin') == 'left_hand_legato':
+            note.pop('articulation_origin')
+            note.pop('articulation_ref', None)
+        action = selected.get(ident) or default.get(ident)
+        if action:
+            note['right_hand_duration_ticks'] = action['action_span_ticks']
+
+    bound = default | selected
+    attacks = []
+    for event in guitar['attack_events']:
+        remaining = [i for i in event['note_ids'] if i not in bound and i not in targets]
+        if remaining:
+            attacks.append(dict(event, note_ids=remaining))
+    for action in (*guitar['default_pattern_actions'], *guitar['selected_pattern_actions']):
+        if action['note_ids']:
+            attacks.append(dict(action, right_hand_duration_ticks=action['action_span_ticks']))
+    guitar['attack_events'] = sorted(attacks, key=lambda e: e['start_tick'])
+    rebuild_picking_actions(guitar)
+
+
 def compile_selection(project, plan, *, shift_preparation=True, library_version=2):
     # 4/4可选右手与实时谱面试听：新增唯一音乐编译器；预览、另存和验收均使用同一拍位规则。
     scope=_scope_view(project) if plan is not None else None
@@ -703,6 +767,8 @@ def compile_selection(project, plan, *, shift_preparation=True, library_version=
     revised['arrangements']['guitar']=guitar
     guitar['attack_events']=sorted(kept+[deepcopy(e) for e in guitar['selected_pattern_actions']
         if e['id'] in new_action_ids and e['note_ids']],key=lambda e:e['start_tick'])
+    if uses_v311_plan(guitar.get('default_right_hand_policy_version')):
+        _refresh_selection_bindings(guitar, project['accepted_vocal_project'], intervals)
     validate_effective_bindings(guitar)
     guitar['selection_provenance'] = {'prior_certifications': prior, 'source_notes_sha256': fingerprint(original['notes'])}
     if original.get('applied_picking_reviews'):
@@ -713,10 +779,11 @@ def compile_selection(project, plan, *, shift_preparation=True, library_version=
     # 4/4可选右手与实时谱面试听：新增旧余音结束的纯记谱投影；原音符和MIDI／音频结束时间完整保持。
     shift_ids = {nid for edit in handover['edits'] if edit['reason'] == 'release_before_position_shift'
                  for nid in edit['note_ids']}
-    guitar['natural_release_notation']=[{'note_id':n['id'],'actual_end_tick':n['end_tick'],
-        'notation_end_tick':((n['end_tick']+119)//120)*120}
-        for n in guitar['notes'] if (n['id'] in protected_ids or n['id'] in shift_ids) and n['start_tick']%120==0 and n['end_tick']%120
-        and n['end_tick']-n['start_tick']>=120]
+    from accompaniment_policy import KEY, uses_v310_plan, uses_v312_plan
+    fine = (uses_v310_plan(guitar.get('default_right_hand_policy_version'))
+            or uses_v310_plan(project.get('instrumental_arrangement_v2',{}).get(KEY)))
+    guitar['natural_release_notation'] = _natural_release_notation(guitar['notes'],protected_ids|shift_ids,
+                                                                   grid=60 if fine else 120)
     top = ('vocal_pattern_revision', 'guitar_readability_revision', 'guitar_register_revision', 'guitar_readability_acceptance',
            'guitar_source_bass_acceptance', 'section_pattern_acceptance', 'guitar_score_layout')
     old_top = {k: revised.pop(k) for k in top if k in revised}
@@ -725,6 +792,10 @@ def compile_selection(project, plan, *, shift_preparation=True, library_version=
         'removed_note_ids': sorted(removed), 'voicing_handover':handover, 'prior_project_certifications': old_top}
     revised['music_acceptance'] = {**deepcopy(project.get('music_acceptance', {})), 'status': 'needs_review',
         'publication_allowed': False, 'scope': 'explicit_right_hand_arrangement_not_original_recording_transcription'}
+    if uses_v312_plan(guitar.get('default_right_hand_policy_version')):
+        from guitar_harmony_coverage import bind_coverage
+
+        bind_coverage(revised)
     return revised, {'status': 'compiled', 'arranged_measures': sorted(selected), 'exceptions': exceptions,
                      'actions': len(actions), 'new_notes': len(new_notes), 'protected_notes': len(notes) - len(new_notes),
                      'music_changed': True, 'selection_sha256': fingerprint(normalized)}
@@ -788,7 +859,8 @@ def assess_selection(project, baseline=None):
         actual, wanted = project['arrangements']['guitar'], expected['arrangements']['guitar']
         fixed = {n['id']: n for n in baseline['arrangements']['guitar']['notes'] if n['id'] not in state['removed_note_ids']}
         by_id = {n['id']: n for n in actual['notes']}
-        if len(by_id) != len(actual['notes']) or any(by_id.get(k) != n for k, n in fixed.items()):
+        if len(by_id) != len(actual['notes']) or any(k not in by_id or any(
+                by_id[k].get(field) != n.get(field) for field in PROTECTED_SOUND) for k, n in fixed.items()):
             errors.append('protected_note_identity_or_complete_sustain_changed')
         def material(arr):
             return sorted((tuple(str(n.get(f)) for f in NOTE_FIELDS) for n in arr['notes']))
@@ -796,13 +868,19 @@ def assess_selection(project, baseline=None):
             errors.append('actual_notes_do_not_match_selected_actions_and_releases')
         for field in ('selected_pattern_actions', 'readable_harmony', 'notation_regions', 'fingering_diagrams',
                       'natural_release_notation', 'default_right_hand_plan', 'default_pattern_actions',
-                      'instrumental_techniques', 'pure_strum_sections', 'attack_events'):
+                      'instrumental_techniques', 'pure_strum_sections', 'attack_events', 'finger_barres'):
             # 4/4可选右手与实时谱面试听：新增按JSON规范比较指型键，整数弦号序列化成字符串不算音乐改变。
             if fingerprint(actual.get(field)) != fingerprint(wanted.get(field)):
                 errors.append('selection_' + field + '_changed')
         for field in ('arranged_measures', 'exceptions', 'removed_note_ids', 'sections'):
             if state.get(field) != expected['right_hand_selection'].get(field):
                 errors.append('selection_scope_changed:' + field)
+        from accompaniment_policy import uses_v312_plan
+
+        if uses_v312_plan(actual.get('default_right_hand_policy_version')):
+            fresh = expected.get('guitar_harmony_coverage')
+            if project.get('guitar_harmony_coverage') != fresh or actual.get('guitar_harmony_coverage') != fresh:
+                errors.append('selection_harmony_coverage_changed')
         if project.get('music_acceptance', {}).get('publication_allowed') is not False:
             errors.append('selection_cannot_inherit_normal_publication')
         from guitar_grip_policy import grip_position_path
@@ -813,6 +891,11 @@ def assess_selection(project, baseline=None):
             path = grip_position_path(actual, project['accepted_vocal_project'])
         if not path['valid']:
             errors.append('complete_grip_or_sustain_not_playable')
+        if uses_v311_plan(actual.get('default_right_hand_policy_version')):
+            from guitar_finger_continuity import validate_finger_continuity
+            continuity = validate_finger_continuity(actual, project['accepted_vocal_project'])
+            if not continuity['valid']:
+                errors.extend('finger_continuity:' + error for error in continuity['errors'])
         return {'valid': not errors, 'status': 'passed' if not errors else 'failed', 'errors': errors,
                 'scope': 'explicit_4_4_actions_actual_notes_and_protected_source_not_whole_song_listening',
                 'arranged_measures': audit['arranged_measures'], 'actions': audit['actions'], 'hand_path': {k:v for k,v in path.items() if k != 'positions'}}

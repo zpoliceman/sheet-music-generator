@@ -85,7 +85,7 @@ def first_slot(bar, start):
     return start + (bar["start_tick"] - start) % GRID
 
 
-def realize_bar(bar, chords, pattern, *, thin=False, bpm=90):
+def realize_bar(bar, chords, pattern, *, thin=False, bpm=90, progressive=False):
     """B 取正式低音，F 取五度，O 回到上方根音。L/M/H 为分解音，D/T/Q 为二至四音。"""
     if isinstance(pattern, str):
         pattern = load_patterns()[pattern]
@@ -109,7 +109,7 @@ def realize_bar(bar, chords, pattern, *, thin=False, bpm=90):
                 if token is None:
                     continue
                 if hand == "right":
-                    if thin and unit % pattern.groups[0] and unit % 4 != 0:
+                    if thin and not progressive and unit % pattern.groups[0] and unit % 4 != 0:
                         continue
                     if token == "Q" and (thin or bpm > 80 or unit or (bar["number"] - 1) % 4):
                         token = "T"

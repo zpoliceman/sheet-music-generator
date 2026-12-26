@@ -55,12 +55,12 @@ def observed_english_syllables(character):
     return result
 
 
-def align_multilingual_notes(notes, lyrics, analysis=None):
+def align_multilingual_notes(notes, lyrics, analysis=None, *, recover_short_nuclei=False):
     # 中文版本冻结与英文融合验证：纯中文直接调用冻结版联合算法；英语内部音节共用同一单调匹配。
     from word_note_alignment import align_notes
     canonical = copy.deepcopy(lyrics.get('characters', []))
     if not any(c.get('unit_kind') == 'english_word' for c in canonical):
-        return align_notes(notes, lyrics, analysis)
+        return align_notes(notes, lyrics, analysis, _recover_short_nuclei=recover_short_nuclei)
     flat = []
     identities = {}
     for character in sorted(canonical, key=lambda c: c['index']):
@@ -78,7 +78,7 @@ def align_multilingual_notes(notes, lyrics, analysis=None):
                             phonemes=syllable['phonemes'])
             flat.append(item)
     internal = {**lyrics, 'characters': flat}
-    pieces, _, issues = align_notes(notes, internal, analysis)
+    pieces, _, issues = align_notes(notes, internal, analysis, _recover_short_nuclei=recover_short_nuclei)
 
     def restore_indices(record):
         # 中文版本冻结与英文融合验证：内部音节索引不能泄露为公开歌词字序，复核候选也需还原身份。
@@ -103,6 +103,10 @@ def align_multilingual_notes(notes, lyrics, analysis=None):
                 piece['english_syllable_evidence'] = {k: v for k, v in syllable.items() if k != 'phonemes'}
         if 'word_alignment' in piece:
             piece['word_alignment'] = restore_indices(piece['word_alignment'])
+        # 仅新兜底的顶层证据还原词序和音节序，历史短核音记录的格式保持不变。
+        evidence = piece.get('short_nucleus_recovery')
+        if evidence and (recover_short_nuclei or any(e.get('recovery_level') == 3 for e in evidence)):
+            piece['short_nucleus_recovery'] = restore_indices(evidence)
     # 中文版本冻结与英文融合验证：注释保留被替换的原实现。
     # return pieces, canonical, restore_indices(issues)
     # 中文版本冻结与英文融合验证：新增中英文兼容实现。

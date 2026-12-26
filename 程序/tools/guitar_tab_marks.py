@@ -32,9 +32,17 @@ def performance_print_view(form, bars, guitar):
     if not (guitar.get('default_pattern_actions') or guitar.get('instrumental_techniques')):
         return form
     from guitar_performance_actions import display_layers, performance_layers, technique_endpoint_note_ids, relative_rows
+    from guitar_rhythm_beams import verified_attack_durations
+    from guitar_technique_notation import performance_placements
+
     actions, techniques = performance_layers(guitar)
     ids = technique_endpoint_note_ids(guitar)
     endpoints = [n for n in guitar['notes'] if n['id'] in ids]
+    durations = verified_attack_durations(guitar) if techniques else {}
+    sounding = {}
+    for note in guitar['notes']:
+        if note['start_tick'] in durations:
+            sounding.setdefault(note['start_tick'], []).append((int(note['string']), note['fret']))
     measures, sources = [], {}
     for bar, row in zip(bars, form['measures'], strict=True):
         start, end = bar['start_tick'], bar['end_tick']
@@ -43,14 +51,29 @@ def performance_print_view(form, bars, guitar):
         if gestures:
             current['actions'] = gestures
         if relations:
+            key = itemgetter('at', 'target_at', 'string')
+            relations.sort(key=key)
+            measure_sources = sorted(relative_rows(techniques, start, end), key=key)
+            notes = row.get('notes', ())
+            if notes:
+                printed = {}
+                for note in notes:
+                    printed.setdefault(note['at'], []).append((int(note['string']), note['fret']))
+                explicit = {at: durations[start+at] for at, frets in printed.items()
+                            if start+at in durations and sorted(frets) == sorted(sounding[start+at])}
+                layout = performance_placements(measure_sources, notes, current.get('actions', ()), bar, explicit)
+                for source, (options, ink) in zip(measure_sources, layout, strict=True):
+                    source['_technique_layout'] = options
+                    source['_technique_ink'] = ink
             current['techniques'] = relations
             # Keep visit-specific identifiers out of the foldable measure.
-            sources[len(measures)] = relative_rows(techniques, start, end)
+            sources[len(measures)] = measure_sources
         marks = {}
         for note in endpoints:
             if start <= note['start_tick'] < end:
-                marks.setdefault(note['start_tick']-start, []).append((note['string'], note['fret']))
+                marks.setdefault(note['start_tick']-start, set()).add((int(note['string']), note['fret']))
         if marks:
+            marks = {at: sorted(pairs) for at, pairs in sorted(marks.items())}
             current['grips'] = [dict(e, grip=dict(e['grip'], _technique_marks=marks)) for e in row['grips']]
         measures.append(current)
     return dict(form, measures=measures, _technique_sources=sources)

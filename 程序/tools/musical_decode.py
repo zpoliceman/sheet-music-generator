@@ -255,7 +255,7 @@ def acoustic_candidates(analysis,verify_audio=True):
 #     return pieces,chars,issues
 # 
 
-def soft_lyrics(notes,lyric_data,analysis=None):
+def soft_lyrics(notes,lyric_data,analysis=None, *, recover_short_nuclei=False):
     # 字音归属修复：新增统一入口，无音素时明确回退并保留复核标记。
     # 中文版本冻结与英文融合验证：注释保留被替换的原实现。
     # from word_note_alignment import align_notes
@@ -266,14 +266,14 @@ def soft_lyrics(notes,lyric_data,analysis=None):
     chars=copy.deepcopy(lyric_data.get("characters",[]))
     valid=[c for c in chars if c.get("start_seconds") is not None and c.get("end_seconds") is not None and c["end_seconds"]>c["start_seconds"]]
     if len(valid)==len(chars):
-        return align_notes(notes,lyric_data,analysis)
+        return align_notes(notes,lyric_data,analysis,recover_short_nuclei=recover_short_nuclei)
     if not valid:
         raise ValueError("没有可靠定位的歌词，不能伪造字音。")
     partial=copy.deepcopy(lyric_data);partial["characters"]=valid
     # 中文版本冻结与英文融合验证：注释保留被替换的原实现。
     # pieces,_,issues=align_notes(notes,partial,analysis)
     # 中文版本冻结与英文融合验证：新增中英文兼容实现。
-    pieces,aligned,issues=align_notes(notes,partial,analysis)
+    pieces,aligned,issues=align_notes(notes,partial,analysis,recover_short_nuclei=recover_short_nuclei)
     syllables_by_index={c["index"]:c["english_syllables"] for c in aligned if "english_syllables" in c}
     for c in chars:
         if c["index"] in syllables_by_index:c["english_syllables"]=syllables_by_index[c["index"]]
@@ -661,54 +661,81 @@ def musical_quantize(pieces,mapping,timing,duration,characters=None):
 def decode(analysis,lyrics,audio_analysis,target_key=None,tempo=None,meter=None,beat_origin=None,verify_audio=True,review_annotations=None):
     # 第四首《示例曲》男声跨歌曲验证：修改取调顺序，原整条声学轨取调保留；间奏/尾奏不代表人声调式。
     # native=infer_vocal_key(analysis["notes"]);notes,reviews=acoustic_candidates(analysis,verify_audio)
-    notes,reviews=acoustic_candidates(analysis,verify_audio)
-    # 字音归属修复：修改，传入独立词起音候选，旧调用注释保留。
-    # pieces,characters,issues=soft_lyrics(notes,lyrics)
-    pieces,characters,issues=soft_lyrics(notes,lyrics,analysis)
-    # 第四首《示例曲》男声跨歌曲验证：新增只释放明确字外且有真实替代的候选，原字音音序保留。
-    pieces,issues=release_outside_lyric_segments(pieces,characters,issues)
-    # 自动音乐解码改造：新增同音归并置于字音关联之后，跨字短重起不丢失。
-    pieces=coalesce_same_character(pieces)
-    # 第四首《示例曲》男声跨歌曲验证：新增实际挂词声段取调与唱句共同验证转调。
-    from vocal_tonality import infer_sections
-    native,key_sections=infer_sections(pieces,characters,infer_vocal_key,score.key_definition)
-    mapping,timing=robust_timing(audio_analysis,pieces,characters,tempo,meter,beat_origin)
-    # 大调约束与强拍先验：新增先固定原声拍格，再约束派生旋律，避免一次纠音带动整曲拍格漂移。
-    import tonal_rhythm_prior as priors
-    source_key=score.key_definition(native["selected"])
-    evidence=AcousticEvidence(analysis,verify_audio)
-    # 调外音宁缺毋滥：修改先验接入实际拍速，原调用保留。
-    # pieces,tonal_reviews=priors.regularize_major(pieces,source_key,key_sections,evidence);reviews+=tonal_reviews
-    # 连续转调识别与不确定调性保护：修改传入局部保护范围，原调用保留。
-    # pieces,tonal_reviews=priors.regularize_major(pieces,source_key,key_sections,evidence,timing);reviews+=tonal_reviews
-    pieces,tonal_reviews=priors.regularize_major(pieces,source_key,key_sections,evidence,timing,uncertain_regions=native.get("uncertain_regions",[]));reviews+=tonal_reviews
-    pieces=priors.merge_same_word(pieces)
-    pieces,onset_reviews=priors.phrase_onsets(pieces,characters,mapping,timing);reviews+=onset_reviews
-    characters=priors.annotate_confirmed_elision(characters,review_annotations,analysis["source"])
-    # 第四首《示例曲》男声跨歌曲验证：修改分类传入真实字界，原调用保留。
-    # pieces,detail_reviews=classify(pieces,mapping);reviews+=detail_reviews
-    pieces,detail_reviews=classify(pieces,mapping,characters);reviews+=detail_reviews
-    # 强拍相位与伴奏同步纠错：新增可靠音素下的整曲字首量化先验；音高、倚音与真实字内转音不重识别。
-    if timing.get('beat_phase'):
-        # 乐句节奏与音值分组：修改，原绝对元音先验注释保留；音素只在乐句求解中作软证据。
-        # from beat_phase_alignment import nucleus_onsets
-        # pieces,nucleus_reviews=nucleus_onsets(pieces,characters,mapping,timing)
-        # reviews += [dict(type='phoneme_nucleus_onset_quantization',**r) for r in nucleus_reviews]
-        # 强拍相位与伴奏同步纠错：新增新生成器同样采用已复核文本，原字与音素所有者仍记在复核层。
-        for change in timing['beat_phase'].get('lyric_text_corrections',[]):
-            char=next((c for c in characters if c['index']==change['index']),None)
-            if char and char['text']==change['old']:
-                char['text']=change['new'];char['text_correction']=copy.deepcopy(change)
-    source_key=score.key_definition(native["selected"]);key=score.key_definition(target_key or native["selected"])
-    if source_key["mode"]!=key["mode"]: raise ValueError("源调与目标调式不同，不能只用整体移调。")
-    shift=((key["tonic_pc"]-source_key["tonic_pc"]+6)%12)-6 if target_key else 0
-    # 大调约束与强拍先验：修改源音记录，保留调整前演唱音段与记谱源音的区别；原赋值保留。
-    # for p in pieces: p["source_pitch_midi"]=p["pitch_midi"];p["pitch_midi"]+=shift
-    for p in pieces:
-        p.setdefault("source_pitch_midi",p["pitch_midi"]);p["notation_source_pitch_midi"]=p["pitch_midi"];p["pitch_midi"]+=shift
-    # 乐句节奏与音值分组：修改，旧逐音入口注释保留；新生成默认完整乐句联合求解。
-    # events,quantized,stats=musical_quantize(pieces,mapping,timing,audio_analysis["duration_seconds"])
-    events,quantized,stats=musical_quantize(pieces,mapping,timing,audio_analysis["duration_seconds"],characters)
+    from phrase_rhythm import RhythmConflict
+    notes, acoustic_reviews = acoustic_candidates(analysis, verify_audio)
+    pieces, characters, issues = soft_lyrics(notes, lyrics, analysis)
+    recovery_review = None
+    while True:
+        # 在归并同音之前检查，避免后面归并时丢失的标记引起重复兜底。
+        used_short_nuclei = any(p.get('short_nucleus_recovery') for p in pieces)
+        reviews = list(acoustic_reviews)
+        if recovery_review:
+            reviews.append(recovery_review)
+        # 第四首《示例曲》男声跨歌曲验证：新增只释放明确字外且有真实替代的候选，原字音音序保留。
+        pieces,issues=release_outside_lyric_segments(pieces,characters,issues)
+        # 自动音乐解码改造：新增同音归并置于字音关联之后，跨字短重起不丢失。
+        pieces=coalesce_same_character(pieces)
+        # 第四首《示例曲》男声跨歌曲验证：新增实际挂词声段取调与唱句共同验证转调。
+        from vocal_tonality import infer_sections
+        native,key_sections=infer_sections(pieces,characters,infer_vocal_key,score.key_definition)
+        mapping,timing=robust_timing(audio_analysis,pieces,characters,tempo,meter,beat_origin)
+        # 大调约束与强拍先验：新增先固定原声拍格，再约束派生旋律，避免一次纠音带动整曲拍格漂移。
+        import tonal_rhythm_prior as priors
+        source_key=score.key_definition(native["selected"])
+        evidence=AcousticEvidence(analysis,verify_audio)
+        # 调外音宁缺毋滥：修改先验接入实际拍速，原调用保留。
+        # pieces,tonal_reviews=priors.regularize_major(pieces,source_key,key_sections,evidence);reviews+=tonal_reviews
+        # 连续转调识别与不确定调性保护：修改传入局部保护范围，原调用保留。
+        # pieces,tonal_reviews=priors.regularize_major(pieces,source_key,key_sections,evidence,timing);reviews+=tonal_reviews
+        pieces,tonal_reviews=priors.regularize_major(pieces,source_key,key_sections,evidence,timing,uncertain_regions=native.get("uncertain_regions",[]));reviews+=tonal_reviews
+        pieces=priors.merge_same_word(pieces)
+        pieces,onset_reviews=priors.phrase_onsets(pieces,characters,mapping,timing);reviews+=onset_reviews
+        characters=priors.annotate_confirmed_elision(characters,review_annotations,analysis["source"])
+        # 第四首《示例曲》男声跨歌曲验证：修改分类传入真实字界，原调用保留。
+        # pieces,detail_reviews=classify(pieces,mapping);reviews+=detail_reviews
+        pieces,detail_reviews=classify(pieces,mapping,characters);reviews+=detail_reviews
+        # 强拍相位与伴奏同步纠错：新增可靠音素下的整曲字首量化先验；音高、倚音与真实字内转音不重识别。
+        if timing.get('beat_phase'):
+            # 乐句节奏与音值分组：修改，原绝对元音先验注释保留；音素只在乐句求解中作软证据。
+            # from beat_phase_alignment import nucleus_onsets
+            # pieces,nucleus_reviews=nucleus_onsets(pieces,characters,mapping,timing)
+            # reviews += [dict(type='phoneme_nucleus_onset_quantization',**r) for r in nucleus_reviews]
+            # 强拍相位与伴奏同步纠错：新增新生成器同样采用已复核文本，原字与音素所有者仍记在复核层。
+            for change in timing['beat_phase'].get('lyric_text_corrections',[]):
+                char=next((c for c in characters if c['index']==change['index']),None)
+                if char and char['text']==change['old']:
+                    char['text']=change['new'];char['text_correction']=copy.deepcopy(change)
+        source_key=score.key_definition(native["selected"]);key=score.key_definition(target_key or native["selected"])
+        if source_key["mode"]!=key["mode"]: raise ValueError("源调与目标调式不同，不能只用整体移调。")
+        shift=((key["tonic_pc"]-source_key["tonic_pc"]+6)%12)-6 if target_key else 0
+        # 大调约束与强拍先验：修改源音记录，保留调整前演唱音段与记谱源音的区别；原赋值保留。
+        # for p in pieces: p["source_pitch_midi"]=p["pitch_midi"];p["pitch_midi"]+=shift
+        for p in pieces:
+            p.setdefault("source_pitch_midi",p["pitch_midi"]);p["notation_source_pitch_midi"]=p["pitch_midi"];p["pitch_midi"]+=shift
+        # 乐句节奏与音值分组：修改，旧逐音入口注释保留；新生成默认完整乐句联合求解。
+        # events,quantized,stats=musical_quantize(pieces,mapping,timing,audio_analysis["duration_seconds"])
+        try:
+            events,quantized,stats=musical_quantize(pieces,mapping,timing,audio_analysis["duration_seconds"],characters)
+            break
+        except RhythmConflict as conflict:
+            if used_short_nuclei or recovery_review is not None:
+                raise
+            # 严格匹配有解，但可能跨过气口借用下一字。只用原声学候选重做一次二级匹配。
+            try:
+                pieces, characters, issues = soft_lyrics(notes, lyrics, analysis, recover_short_nuclei=True)
+            except ValueError as error:
+                raise conflict from error
+            recovered = [p for p in pieces if p.get('short_nucleus_recovery')]
+            if not recovered:
+                raise
+            for piece in recovered:
+                detail = piece['word_alignment']
+                detail.pop('strict_global_path_was_infeasible', None)
+                detail.update(strict_path_rhythm_conflict=True, requires_review=True)
+            recovery_review = dict(type='short_nucleus_recovery_after_rhythm_conflict',
+                                   reason=str(conflict), requires_review=True,
+                                   short_nucleus_recovery=[dict(piece_id=p['id'], source_note_id=p['source_note_id'],
+                                                                evidence=p['short_nucleus_recovery']) for p in recovered])
     lyric_mapping=score.attach_lyrics(events,characters)
     # 第四首《示例曲》男声跨歌曲验证：修改拒绝条件，只允许已明确未定位的字缺挂；有效字缺失/逆序仍为错误。
     # if lyric_mapping["unmapped_character_indices"] or lyric_mapping["issues"]: raise ValueError("解码后歌词缺失或逆序。")

@@ -1,8 +1,11 @@
 """在同一把锁下提交服务器的成品、下载清单与查阅页。"""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+import gzip
+from hashlib import sha256
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import re
 import shutil
 from tempfile import TemporaryDirectory
 
@@ -43,9 +46,22 @@ def replace_files(stage, replacements, *, verify=None):
                 directory.mkdir()
                 created.append(directory)
             backup = None
+            directory_source = source if source is not None and source.is_dir() else None
             if source is None:
                 backup = stage / f'{index}.removed'
                 os.replace(target, backup)
+            elif directory_source:
+                # Swap only a validated, self-contained release bundle. Keep the
+                # old directory intact until every consumer has read back the new one.
+                if target.exists():
+                    backup = stage / f'{index}.previous'
+                    os.replace(target, backup)
+                try:
+                    os.replace(source,target)
+                except BaseException:
+                    if backup:
+                        os.replace(backup,target)
+                    raise
             else:
                 if target.is_file():
                     backup = stage / f'{index}.backup'
@@ -54,15 +70,17 @@ def replace_files(stage, replacements, *, verify=None):
                     except OSError:
                         shutil.copy2(target, backup)
                 os.replace(source, target)
-            applied.append((target, backup))
+            applied.append((target, backup, directory_source))
         if verify is not None:
             verify()
     except BaseException:
-        for target, backup in reversed(applied):
-            if backup is None:
-                target.unlink()
-            else:
+        for target, backup, directory_source in reversed(applied):
+            if directory_source:
+                os.replace(target,directory_source)
+            if backup is not None:
                 os.replace(backup, target)
+            elif not directory_source:
+                target.unlink()
         for directory in reversed(created):
             if not any(directory.iterdir()):
                 directory.rmdir()
@@ -316,6 +334,8 @@ def _follow_changes(stage,root,tree,bundle):
         dest=_safe(root,name)
         if file_digest(path)!=item['sha256'] or item.get('bytes',path.stat().st_size)!=path.stat().st_size:
             raise ValueError('跟谱资源损坏 '+name)
+        if stage is None:
+            continue
         if dest.is_file() and file_digest(dest)==item['sha256']:
             continue
         copy=stage/f'follow-{i}'
@@ -349,8 +369,10 @@ def _merge_follow(prior,folder,song,files):
         return addition,tree,addition
     if {i['path']:i for i in old['runtime']}!={i['path']:i for i in addition['runtime']}:
         raise ValueError('单曲发布不能替换全库播放器')
-    kept=[row for row in old['songs'] if row['song']!=song]
-    return dict(old,songs=kept+addition['songs']),tree,addition
+    rows=[addition['songs'][0] if row['song']==song else row for row in old['songs']]
+    if not any(row['song']==song for row in old['songs']):
+        rows.extend(addition['songs'])
+    return dict(old,songs=rows),tree,addition
 
 
 def publish_follow_library(workspace, follow_stage, previous_digest, *, dry_run=False):
@@ -413,28 +435,268 @@ def refresh_player(workspace, expected):
         return file_digest(root/SNAPSHOT)
 
 
-def publish_new_v3(workspace, song, files, scores, hashes, pages, previous_digest, *, dry_run=False, follow_stage=None):
-    """Append one audited ten-file export and both editable scores. Commit the manifest last."""
+BINDING_FILES = frozenset({
+    'piano.json.gz', 'score/project.json', 'score/guitar/repeat_plan.json',
+    'score/guitar/printed_system_breaks.json', 'prepared/project.json',
+    'prepared/guitar/repeat_plan.json', 'prepared/verification.json', 'prepared/实印边界.json',
+})
+
+
+def checked_member(base, relative):
+    """Require a portable relative name and reject links, including dangling links."""
+    base = Path(base).absolute()
+    parts = relative.split('/')
+    if (base.resolve() != base or any(not p or p in ('.', '..') or p.endswith((' ', '.'))
+            or PureWindowsPath(p).is_reserved() or re.search(r'[\\:*?"<>|\x00-\x1f]', p)
+            for p in parts)):
+        raise ValueError('路径不安全 ' + relative)
+    path = base
+    for index, part in enumerate(parts):
+        path /= part
+        if path.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction()):
+            raise ValueError('路径中含链接 ' + relative)
+        if index < len(parts)-1 and path.exists() and not path.is_dir():
+            raise ValueError('路径的上级不是目录 ' + relative)
+    if path.resolve() != path:
+        raise ValueError('路径越界 ' + relative)
+    return path
+
+
+def release_target(workspace, song, target):
+    if song != delivery_label(song) or '..' in Path(target).parts:
+        raise ValueError('发布绑定曲名无效')
+    workspace = Path(workspace).absolute()
+    base = workspace / '可编辑工程' / song
+    target = Path(target).absolute()
+    if (not target.is_relative_to(base) or len(target.relative_to(base).parts) != 2
+            or not re.fullmatch(r'[\w-][\w.-]*', target.parent.name)
+            or target.name != 'release_v33'):
+        raise ValueError('发布绑定目录必须位于该曲任务目录下')
+    return checked_member(workspace, target.relative_to(workspace).as_posix())
+
+
+def validate_release_bundle(base, song, hashes):
+    """Check the complete standalone release against the ten products and two archives."""
+    from instrumental_finalization_v2 import require_project_policy
+    from accompaniment_policy import uses_motifs, KEY, voice_for, uses_shared_plan, uses_transcribed_strum
+    from piano_v2_source import _digest
+
+    base = Path(base).absolute()
+    if base.resolve() != base or base.is_symlink() or not base.is_dir():
+        raise ValueError('发布绑定暂存目录使用链接')
+    paths = {}
+    for path in base.rglob('*'):
+        name = path.relative_to(base).as_posix()
+        checked_member(base, name)
+        if path.is_file():
+            paths[name] = path
+        elif not path.is_dir() or name not in ('prepared', 'prepared/guitar', 'score', 'score/guitar'):
+            raise ValueError('发布绑定含无效文件 ' + name)
+    if paths.keys() != BINDING_FILES | {'binding.json'}:
+        raise ValueError('发布绑定文件不完整')
+    binding = json.loads(paths['binding.json'].read_bytes())
+    outputs = binding['outputs']
+    version = binding.get(KEY)
+    if (binding['song'] != song or binding.get('voice_policy_version') != voice_for(version)
+            or hashes.keys() != V3_SUFFIXES.keys() | {'.musicxml', '.mxl'} or outputs != hashes
+            or binding['contents'] != {k: file_digest(paths[k]) for k in BINDING_FILES}):
+        raise ValueError('发布绑定的版本、成品或工程文件摘要不符')
+    printed = binding['printed']
+    project = json.loads(paths['prepared/project.json'].read_bytes())
+    plan = json.loads(paths['prepared/guitar/repeat_plan.json'].read_bytes())
+    ir = require_project_policy(project, version)
+    packet = json.loads(gzip.decompress(paths['piano.json.gz'].read_bytes()))
+    arrangement = packet['arrangement']
+    piano_digest = sha256(json.dumps(arrangement, ensure_ascii=False, allow_nan=False,
+                                     separators=(',', ':')).encode()).hexdigest()
+    breaks = json.loads(paths['score/guitar/printed_system_breaks.json'].read_bytes())
+    proof = json.loads(paths['prepared/verification.json'].read_bytes())
+    boundary = json.loads(paths['prepared/实印边界.json'].read_bytes())
+    report = project['instrumental_arrangement_v2']
+    replay = project['arrangements']['guitar']['instrumental_voice_replay']
+    tracks = printed['tracks']
+    if (set(tracks) != {'mix_audio', 'guitar_audio', 'vocals_audio', 'accompaniment_audio'}
+            or len({rec['name'].casefold() for rec in tracks.values()}) != 4):
+        raise ValueError('实印四轨名称或角色错误')
+    for role, rec in tracks.items():
+        name = rec['name']
+        if (not name.endswith('.mp3') or '/' in name or '\\' in name or ':' in name
+                or rec['sha256'] != outputs['original_audio' if role == 'mix_audio' else role]):
+            raise ValueError('实印音轨与成品不同 ' + role)
+    if uses_motifs(version):
+        from piano_v2_stage import verify_voice_snapshot
+        from piano_v2_source import _instrumental, PianoClock
+        from copy import deepcopy
+        verify_voice_snapshot(printed, packet['polyphonic_ir'], arrangement)
+        if uses_shared_plan(version):
+            from piano_v2_stage import verify_shared
+            verify_shared(printed,packet,arrangement['notes'])
+            if (printed['protocol_digest']!=replay['performance_protocol']['digest']
+                    or packet['accompaniment_v38']!=report['replay']['evidence']['accompaniment_v38']):
+                raise ValueError('钢琴快照和实印演奏协议 5 不符')
+        if uses_transcribed_strum(version):
+            from piano_v2_stage import verify_strum_snapshot
+            verify_strum_snapshot(printed,packet,packet['instrumental_arrangement_v2']['strum_groups'],
+                                  arrangement['notes'],report)
+        original = deepcopy(report)
+        _instrumental(original, PianoClock(project['accepted_vocal_project']))
+        bound_ir = original['replay']['evidence']['melody']['polyphonic_ir']
+        if (packet['instrumental_arrangement_v2'].get(KEY) != version
+                or any(packet['polyphonic_ir'][k] != bound_ir[k] for k in ('lead_voice','motif_voices'))):
+            raise ValueError('钢琴快照与实印动机或主旋律不一致')
+    if (printed.get('mode') != 'single' or printed.get(KEY) != version
+            or printed.get('full_recording') is not True
+            or type(printed['frames']) is not int or printed['frames'] <= 0
+            or printed['source_sha256'] != binding['contents']['score/project.json']
+            or printed['prepared_sha256'] != binding['contents']['prepared/project.json']
+            or printed['route_sha256'] != binding['contents']['prepared/guitar/repeat_plan.json']
+            or printed['pdf_sha256'] != outputs['guitar_pdf'] or printed['midi_sha256'] != outputs['guitar_midi']
+            or printed['cache_sha256'] != ir['cache_sha256']
+            or printed['voice_sha256'] != _digest(project['accepted_vocal_project'])
+            or printed['timeline_sha256'] != _digest(plan['actual_measure_timeline'])
+            or printed['harmony_digest'] != project['harmony_v2']['digest']
+            or plan.get('prepared_harmony_digest', printed['harmony_digest']) != printed['harmony_digest']
+            or breaks['project_sha256'] != printed['prepared_sha256']
+            or breaks['route_sha256'] != printed['route_sha256']
+            or proof.get('passed') is not True or boundary.get('passed') is not True
+            or breaks['paper_width_mm'] != proof['paper_width_mm']
+            or breaks['measures'] != [row['source_measures'] for row in proof['layout_rows']]
+            or printed['evidence_digest'] != report['evidence_digest']
+            or binding['evidence'] != printed['evidence_digest'] or binding['arrangement'] != report['digest']
+            or binding['seed'] != replay['sha256'] or binding['protocol'] != replay['performance_protocol']['digest']
+            or packet['song'] != song or packet['binding'] != printed or packet['tracks'] != tracks
+            or arrangement['song'] != song or arrangement['binding'] != printed
+            or packet['arrangement_sha256'] != binding['piano'] or piano_digest != binding['piano']
+            or _digest(packet['accepted_vocal_project']) != printed['voice_sha256']
+            or _digest(packet['actual_measure_timeline']) != printed['timeline_sha256']):
+        raise ValueError('实印工程、钢琴工程与发布绑定不符')
+    return binding
+
+
+# 24 首四轨修订账本封存后另行定稿的历史工程，只在发布层保护。
+FROZEN_RELEASES = frozenset({'孙燕姿 - 当冬夜渐暖'})
+
+
+def require_refreshable(snapshot, song, *, first_install=False):
+    """The sealed historical revision cohort is immutable, including standalone releases."""
+    from guitar_audio_revisions import BASE_AUDIO_V2, PREVIOUS, baseline, seal_v2
+    ledger = snapshot.get('guitar_audio_revisions', {})
+    rows = ledger.get('songs', {})
+    if (ledger.get('version') != 2 or ledger != seal_v2(PREVIOUS, rows) or baseline(rows) != BASE_AUDIO_V2
+            or song.casefold() in {s.casefold() for s in rows}
+            or (not first_install and song.casefold() in {s.casefold() for s in FROZEN_RELEASES})
+            or song in snapshot.get('editors', {})):
+        raise ValueError('历史曲目、编辑器绑定或未核准的修订账本禁止覆盖')
+
+
+def check_refresh_request(workspace, task_path):
+    from piano_v2_source import manifest_path, RECEIVED
     workspace = Path(workspace).resolve()
-    root = workspace / '主机回传'
+    song = Path(task_path).resolve().parent.parent.name
+    for folder in (workspace/'主机回传', workspace/RECEIVED):
+        if folder.is_dir():
+            manifest = manifest_path(folder)
+            if manifest.is_file():
+                snapshot = json.loads(manifest.read_bytes())
+                require_refreshable(snapshot,song)
+                return
+    raise ValueError('重编前缺少可核对冻结曲目的正式清单')
+
+
+def staged_task(stage, target_release, binding):
+    task_path = target_release.parent/'task.json'
+    task = json.loads(task_path.read_bytes())
+    candidate = Path(task['candidate_project_path']).resolve(strict=True)
+    if (not candidate.is_relative_to(task_path.parent.resolve()) or
+            candidate.name!='project.json' or file_digest(candidate)!=task.get('candidate_sha256')
+            or task['candidate_sha256']!=binding['printed']['source_sha256']):
+        raise ValueError('发布期间候选工程已变化')
+    task.update(status='generated',project_path=str(candidate),published_project_path=str(candidate),
+                published_sha256=task['candidate_sha256'])
+    for key in ('melody_preview','music_review'):
+        if 'candidate_'+key in task:
+            task[key] = task.pop('candidate_'+key)
+    for key in ('candidate_project_path','candidate_sha256'):
+        task.pop(key,None)
+    new = stage/'task.json'
+    new.write_text(json.dumps(task,ensure_ascii=False,indent=2),encoding='utf8')
+    return new,task_path
+
+
+def installed_release(workspace, song, *, expected=None):
+    """Return the unique owned binding. Never retire a task or an unverified directory."""
+    base = checked_member(workspace, '可编辑工程/'+song)
+    matches = []
+    for path in base.glob('*/release_v33/binding.json'):
+        folder = release_target(workspace, song, path.parent)
+        existing = json.loads(checked_member(folder,'binding.json').read_bytes())
+        hashes = existing['outputs']
+        if expected is not None and any(hashes.get(k)!=v for k,v in expected.items()):
+            continue
+        validate_release_bundle(folder, song, hashes)
+        for ext in ('.musicxml','.mxl'):
+            score = checked_member(workspace, f'钢琴工程归档/{song}/{song}_钢琴弹唱谱{ext}')
+            if not score.is_file() or file_digest(score) != hashes[ext]:
+                raise ValueError('原钢琴归档与独立工程不一致')
+        matches.append(folder)
+    if len(matches)>1 or (expected is not None and not matches):
+        raise ValueError('原十件套缺少唯一有效的独立发布绑定')
+    return matches[0] if matches else None
+
+
+def publish_new_v3(workspace, song, files, scores, hashes, pages, previous_digest, *,
+                   dry_run=False, follow_stage=None, binding_stage=None, verify=None, promote_candidate=False):
+    """Append or refresh one audited release under the delivery lock. Commit the manifest last."""
+    workspace = Path(workspace).resolve()
+    root = checked_member(workspace, '主机回传')
     library = root / '乐谱'
     archive = workspace / '钢琴工程归档'
     if (song != delivery_label(song) or not song or files.keys() != V3_SUFFIXES.keys()
             or scores.keys() != {'.musicxml', '.mxl'} or pages.keys() != set(ALL_PDFS)
             or hashes.keys() != files.keys() | scores.keys()):
         raise ValueError('新曲文件或验收记录不完整')
-    with delivery_lock(root), TemporaryDirectory(prefix='.新曲-', dir=root) as temp:
-        stage = Path(temp)
+    checked_member(root, '.lock')
+    checked_member(root, SNAPSHOT)
+    lock = nullcontext() if dry_run else delivery_lock(root)
+    with lock, (nullcontext() if dry_run else TemporaryDirectory(prefix='.新曲-', dir=root)) as temp:
+        stage = None if dry_run else Path(temp)
         if file_digest(root / SNAPSHOT) != previous_digest:
             raise ValueError('正式清单已换版')
         prior = json.loads((root / SNAPSHOT).read_bytes())
         validate_snapshot(prior)
-        if prior['version'] != 3 or any(r['song'].casefold() == song.casefold() for r in prior['files']):
-            raise ValueError('只能在第三版清单中新增歌曲')
+        existing = [r for r in prior['files'] if r['song'].casefold()==song.casefold()]
+        if prior['version'] != 3 or any(r['song'] != song for r in existing):
+            raise ValueError('需要第三版清单和完全匹配的曲目名称')
+        old_release = None
+        if existing:
+            require_refreshable(prior, song)
+            if not binding_stage or not follow_stage or not prior.get('follow'):
+                raise ValueError('原位刷新必须同时提供工程绑定和跟谱')
+            expected = {item['role']:item['sha256'] for item in existing}
+            for item in existing:
+                if file_digest(checked_member(root,item['path'])) != item['sha256']:
+                    raise ValueError('原十件套文件已变动')
+            old_release = installed_release(workspace, song, expected=expected)
+        if binding_stage is not None:
+            source_release, target_release = binding_stage
+            target_release = release_target(workspace, song, target_release)
+            if target_release.exists() and target_release != old_release:
+                raise ValueError('发布绑定目录已存在')
+            binding = validate_release_bundle(source_release, song, hashes)
+            for other in target_release.parents[1].glob('*/*/binding.json'):
+                if other.parent == old_release:
+                    continue
+                prior_binding = json.loads(checked_member(workspace, other.relative_to(workspace).as_posix()).read_bytes())
+                if prior_binding.get('song') == song and all(
+                        prior_binding.get('outputs', {}).get(k) == hashes[k] for k in files):
+                    raise ValueError('该曲已有匹配十件套的绑定')
         _check_installed(root,prior)
         follow,tree,addition=_merge_follow(prior,follow_stage,song,files)
-        for base in (library, archive):
-            if base.is_symlink() or (base / song).exists() or (base / song).is_symlink():
+        targets = [library/song, archive/song]
+        if addition:
+            targets.append(root/'跟谱'/addition['songs'][0]['id'])
+        for folder in targets:
+            if checked_member(workspace, folder.relative_to(workspace).as_posix()).exists() != bool(existing):
                 raise ValueError('新曲目录已存在或路径异常')
         entries, counts, relative = {}, {}, {}
         for item in prior['files']:
@@ -449,10 +711,12 @@ def publish_new_v3(workspace, song, files, scores, hashes, pages, previous_diges
         for key, source in {**files, **scores}.items():
             name = delivery_filename(song, key) if key in files else f'{song}_钢琴弹唱谱{key}'
             target = (library if key in files else archive) / song / name
-            copy = stage / name
-            if Path(source).suffix.lower() != copy.suffix:
+            source = Path(source)
+            if source.suffix.lower() != target.suffix:
                 raise ValueError('成品类型错误 ' + name)
-            shutil.copyfile(source, copy)
+            copy = source if dry_run else stage / name
+            if not dry_run:
+                shutil.copyfile(source, copy)
             if file_digest(copy) != hashes[key]:
                 raise ValueError('成品与验收摘要不同 ' + name)
             if key in ALL_PDFS:
@@ -463,30 +727,46 @@ def publish_new_v3(workspace, song, files, scores, hashes, pages, previous_diges
             if key in files:
                 entries[song][key] = copy
                 relative[copy] = target.relative_to(root).as_posix()
-            changes.append((copy, target))
+            if not dry_run:
+                changes.append((copy, target))
         snapshot = render_library(library, entries, row_source=prior['html'], reported=counts,
                                   relative_paths=relative, editors=prior['editors'],
                                   history_source=prior['history_html'],follow=follow)
         _carry_revisions(prior, snapshot)
         if addition:
             changes.extend(_follow_changes(stage,root,tree,addition))
-        if ([r for r in snapshot['files'] if r['song'] != song] != prior['files']
-                or snapshot['songs'] != prior['songs'] + 1 or snapshot['editors'] != prior['editors']):
+            if existing:
+                from returned_catalogue import follow_assets
+                old_row, = [r for r in prior['follow']['songs'] if r['song']==song]
+                old_paths = {i['path'] for i in follow_assets(dict(runtime=[],songs=[old_row]))}
+                current_paths = {i['path'] for i in follow_assets(addition)}
+                for name in sorted(old_paths-current_paths):
+                    changes.append((None,checked_member(root,name)))
+        if binding_stage is not None and not dry_run:
+            pack = stage / 'release_v33'
+            for name in [*sorted(BINDING_FILES), 'binding.json']:
+                copy = pack / name
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(checked_member(source_release, name), copy)
+            if validate_release_bundle(pack, song, hashes) != binding:
+                raise ValueError('发布绑定在复制期间发生变化')
+            changes.append((pack,target_release))
+            if promote_candidate:
+                changes.append(staged_task(stage,target_release,binding))
+            if old_release and old_release != target_release:
+                changes.append((None,old_release))
+        if ([r for r in snapshot['files'] if r['song'] != song] != [r for r in prior['files'] if r['song'] != song]
+                or snapshot['songs'] != prior['songs'] + int(not existing) or snapshot['editors'] != prior['editors']):
             raise ValueError('原有成品或编辑器绑定发生变化')
+        if file_digest(root / SNAPSHOT) != previous_digest:
+            raise ValueError('准备新曲期间正式清单已换版')
         if not dry_run:
             changes.extend(stage_indexes(stage, workspace, root, snapshot))
-            created = []
-            try:
-                for folder in (archive, archive / song, library / song):
-                    if not folder.exists():
-                        folder.mkdir()
-                        created.append(folder)
-                replace_files(stage, changes)
-            except BaseException:
-                for folder in reversed(created):
-                    if not any(folder.iterdir()):
-                        folder.rmdir()
-                raise
+            for _, dest in changes:
+                checked_member(workspace, dest.relative_to(workspace).as_posix())
+            if binding_stage is not None and target_release.exists() and target_release != old_release:
+                raise ValueError('提交前发布绑定目录已存在')
+            replace_files(stage, changes, verify=verify)
         return snapshot
 
 def _protected_guitar_update(workspace, root, snapshot):

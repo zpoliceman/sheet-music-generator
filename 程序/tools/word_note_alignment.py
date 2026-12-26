@@ -11,6 +11,8 @@ PARAMETERS = {'candidate_margin_seconds': .28, 'phoneme_edge_seconds': .025,
               'sensitivity_seconds': .08}
 SHORT_NUCLEUS_POLICY = {'version': 1, 'minimum_observed_nucleus_seconds': .03,
                         'minimum_covered_fraction': .5, 'only_after_strict_path_failed': True}
+ENGLISH_REDUCED_NUCLEUS_POLICY = {'version': 2, 'minimum_observed_nucleus_seconds': .009,
+                                  'minimum_covered_fraction': 1.0}
 ROLE_WEIGHT = {'nucleus': 1.0, 'voiced_initial': .45, 'initial': .20, 'unknown': .65}
 
 # 字音归属修复：新增正长度音素校验；缺音素时显式以字界近似，保留复核提示。
@@ -28,8 +30,28 @@ def regions(char):
         return result, True
     return [(char['start_seconds'], char['end_seconds'], .65, 'unknown')], False
 
+def _english_reduced_nuclei(chars):
+    """仅收集实测英文核音。跳过的音素、字界近似和混合语种核音均不参与。"""
+    reduced = {}
+    for ci, char in enumerate(chars):
+        phones = [p for p in char.get('phonemes', []) if not p.get('skipped')
+                  and p['end_seconds'] > p['start_seconds']]
+        nuclei = [p for p in phones if p.get('role') == 'nucleus']
+        if not nuclei or any(p.get('role', 'unknown') == 'unknown' for p in phones):
+            continue
+        labels = [p.get('phoneme') or '' for p in nuclei]
+        if not all(label.startswith('en/') or (char.get('unit_kind') == 'english_word' and '/' not in label)
+                   for label in labels):
+            continue
+        durations = [p['end_seconds'] - p['start_seconds'] for p in nuclei]
+        if (min(durations) + 1e-9 >= ENGLISH_REDUCED_NUCLEUS_POLICY['minimum_observed_nucleus_seconds']
+                and sum(durations) < SHORT_NUCLEUS_POLICY['minimum_observed_nucleus_seconds']):
+            reduced[ci] = labels
+    return reduced
+
+
 # 字音归属修复：新增核音跨字检查；只有一个完整音确实覆盖多个核音时才拆同音。
-def expand_same_pitch(notes, chars, spans, allow_short_nuclei=False):
+def expand_same_pitch(notes, chars, spans, allow_short_nuclei=False, *, english_reduced_nuclei=None):
     output = []
     for original in notes:
         start, end = original['start_seconds'], original['end_seconds']
@@ -44,11 +66,21 @@ def expand_same_pitch(notes, chars, spans, allow_short_nuclei=False):
             threshold = PARAMETERS['minimum_shared_nucleus_seconds']
             nucleus_seconds = sum(b - a for a, b in nuclei)
             observed_nuclei = all(role == 'nucleus' for _, _, _, role in reg if role in ('nucleus', 'unknown'))
+            reduced_phones = english_reduced_nuclei.get(ci) if english_reduced_nuclei else None
             if allow_short_nuclei and observed_nuclei and nucleus_seconds >= SHORT_NUCLEUS_POLICY['minimum_observed_nucleus_seconds']:
                 threshold = min(threshold, nucleus_seconds * SHORT_NUCLEUS_POLICY['minimum_covered_fraction'] + 1e-9)
+            elif reduced_phones:
+                # 音段和音素可能由两条时间轴换算，同一端点允许纳秒级舍入误差。
+                threshold = nucleus_seconds * ENGLISH_REDUCED_NUCLEUS_POLICY['minimum_covered_fraction'] - 1e-9
             if start < center < end and amount >= threshold:
                 covered.append(ci)
-                if amount < PARAMETERS['minimum_shared_nucleus_seconds']:
+                if reduced_phones:
+                    short_evidence.append({'character_index': chars[ci]['index'], 'nucleus_seconds': nucleus_seconds,
+                                           'covered_nucleus_seconds': amount, 'nucleus_phonemes': reduced_phones,
+                                           'policy_version': ENGLISH_REDUCED_NUCLEUS_POLICY['version'],
+                                           'recovery_level': 3, 'reason': 'observed_english_reduced_nucleus',
+                                           'short_nucleus_path_was_infeasible': True})
+                elif amount < PARAMETERS['minimum_shared_nucleus_seconds']:
                     short_evidence.append({'character_index': chars[ci]['index'], 'nucleus_seconds': nucleus_seconds,
                                            'covered_nucleus_seconds': amount, 'policy_version': SHORT_NUCLEUS_POLICY['version']})
         # 字音归属修复：新增只拆相邻字，跨休止、跨句或仅擦过边缘的核音不生成重发。
@@ -104,10 +136,23 @@ def transition_cost(left, right, previous, current, word_onsets):
         score += .08 * min(9, (min(abs(boundary - v) for v in candidates) / .10) ** 2)
     return score
 
+def _recovery_modes(chars, recover_short, allow_short, allow_english):
+    # 只有前一轮无解才继续。显式指定旧二级时，仍只运行该级。
+    yield recover_short, None
+    if recover_short or not allow_short:
+        return
+    yield True, None
+    if allow_english:
+        reduced = _english_reduced_nuclei(chars)
+        if reduced:
+            yield True, reduced
+
+
 # 字音归属修复：新增全音段动态规划，每个字连续分组且至少一个音，避免事后强制改索引。
 # 字音归属修复：修改原签名以支持有界扰动复核，旧签名保留。
 # def align_notes(notes, lyrics, analysis=None):
-def align_notes(notes, lyrics, analysis=None, check_sensitivity=True, _recover_short_nuclei=False, _allow_short_nucleus_recovery=True):
+def align_notes(notes, lyrics, analysis=None, check_sensitivity=True, _recover_short_nuclei=False,
+                _allow_short_nucleus_recovery=True, *, _allow_english_reduced_nuclei=True):
     # 字音归属修复：新增API级来源校验，命令行之外也不能串用两条时间轴。
     source = lyrics.get('source', {})
     acoustic_source = (analysis or {}).get('source', {})
@@ -134,39 +179,40 @@ def align_notes(notes, lyrics, analysis=None, check_sensitivity=True, _recover_s
     for char in chars:
         reg, valid = regions(char)
         spans.append(reg); available.append(valid)
-    expanded = expand_same_pitch(notes, chars, spans, allow_short_nuclei=_recover_short_nuclei)
-    # 字音归属修复：新增空候选的明确诊断，避免空矩阵造成不明错误。
-    if not expanded:
-        raise ValueError('没有声学音段，不能伪造字音。')
-    costs = np.array([[note_cost(n, reg) for reg in spans] for n in expanded])
-    active = np.flatnonzero(np.isfinite(costs).any(axis=1))
-    if len(active) < len(chars):
-        if not _recover_short_nuclei and _allow_short_nucleus_recovery:
-            return align_notes(notes, lyrics, analysis, check_sensitivity, _recover_short_nuclei=True)
-        raise ValueError('候选少于歌词字数，需复核声学分段。')
-    costs = costs[active]
-    onsets = sorted({float(w['start_seconds']) for w in (analysis or {}).get('predicted_word_segments', [])})
-    count, size = len(chars), len(active)
-    # 字音归属修复：新增所有音的stay/advance路径，不能贪心分配细节后再改字序。
-    dp = np.full((size, count), np.inf)
-    parent = np.full((size, count), -1, dtype=int)
-    dp[0, 0] = costs[0, 0]
-    for ni in range(1, size):
-        left, right = expanded[active[ni - 1]], expanded[active[ni]]
-        for ci in range(min(ni + 1, count)):
-            stay = dp[ni - 1, ci]
-            advance = math.inf
-            if ci:
-                advance = dp[ni - 1, ci - 1] + transition_cost(left, right, spans[ci - 1], spans[ci], onsets)
-            if stay <= advance:
-                dp[ni, ci], parent[ni, ci] = costs[ni, ci] + stay, ci
-            else:
-                dp[ni, ci], parent[ni, ci] = costs[ni, ci] + advance, ci - 1
-    if not np.isfinite(dp[-1, -1]):
-        # 原可行结果保持；只有整句无解才复核有实测短元音支持的同音分字。
-        if not _recover_short_nuclei and _allow_short_nucleus_recovery:
-            return align_notes(notes, lyrics, analysis, check_sensitivity, _recover_short_nuclei=True)
-        raise ValueError('音素/音段无法联合单调覆盖歌词，请复核句窗。')
+    for recover_short, reduced in _recovery_modes(chars, _recover_short_nuclei, _allow_short_nucleus_recovery,
+                                                   _allow_english_reduced_nuclei):
+        expanded = expand_same_pitch(notes, chars, spans, allow_short_nuclei=recover_short,
+                                     english_reduced_nuclei=reduced)
+        if not expanded:
+            raise ValueError('没有声学音段，不能伪造字音。')
+        costs = np.array([[note_cost(n, reg) for reg in spans] for n in expanded])
+        active = np.flatnonzero(np.isfinite(costs).any(axis=1))
+        if len(active) < len(chars):
+            failure = '候选少于歌词字数，需复核声学分段。'
+            continue
+        costs = costs[active]
+        onsets = sorted({float(w['start_seconds']) for w in (analysis or {}).get('predicted_word_segments', [])})
+        count, size = len(chars), len(active)
+        # 每轮用原音段重新求解同一条单调路径，不沿用失败轮次的拆分。
+        dp = np.full((size, count), np.inf)
+        parent = np.full((size, count), -1, dtype=int)
+        dp[0, 0] = costs[0, 0]
+        for ni in range(1, size):
+            left, right = expanded[active[ni - 1]], expanded[active[ni]]
+            for ci in range(min(ni + 1, count)):
+                stay = dp[ni - 1, ci]
+                advance = math.inf
+                if ci:
+                    advance = dp[ni - 1, ci - 1] + transition_cost(left, right, spans[ci - 1], spans[ci], onsets)
+                if stay <= advance:
+                    dp[ni, ci], parent[ni, ci] = costs[ni, ci] + stay, ci
+                else:
+                    dp[ni, ci], parent[ni, ci] = costs[ni, ci] + advance, ci - 1
+        if np.isfinite(dp[-1, -1]):
+            break
+        failure = '音素/音段无法联合单调覆盖歌词，请复核句窗。'
+    else:
+        raise ValueError(failure)
     owners = np.full(size, -1, dtype=int)
     ci = count - 1
     for ni in range(size - 1, -1, -1):
@@ -235,8 +281,10 @@ def align_notes(notes, lyrics, analysis=None, check_sensitivity=True, _recover_s
                 for phone in char.get('phonemes', []):
                     phone['start_seconds'] += delta; phone['end_seconds'] += delta
             try:
+                # 扰动从严格路径开始，最高只使用主路径已经用过的兜底级别。
                 candidate, _, _ = align_notes(notes, shifted, analysis, check_sensitivity=False,
-                                               _allow_short_nucleus_recovery=_recover_short_nuclei)
+                                               _allow_short_nucleus_recovery=recover_short,
+                                               _allow_english_reduced_nuclei=reduced is not None)
                 variants.append((delta, candidate, None))
             except ValueError as error:
                 variants.append((delta, [], str(error)))

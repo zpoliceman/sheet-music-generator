@@ -55,7 +55,7 @@ def initial_guitar_requests(shared, vocal, capo=None, companion_reference=None, 
             raise ValueError('原始逻辑乐句策略需要明确的新版持续／重拨来源。')
         guitar['configuration']['instrumental_source_phrase_version'] = source_phrase_version
         guitar['configuration']['instrumental_register_strategy_version'] = 3
-    if type(vocal_entry_handover_version) is not int or vocal_entry_handover_version not in (0, 1):
+    if type(vocal_entry_handover_version) is not int or vocal_entry_handover_version not in (0, 1, 2):
         raise ValueError('未知初次自动唱段低音交接策略。')
     if vocal_entry_handover_version:
         if articulation_policy_version != 2:
@@ -92,7 +92,7 @@ def initial_guitar_requests(shared, vocal, capo=None, companion_reference=None, 
         from guitar_generated_companion_voicing import bind
         bind(shared,guitar)
     elif companion_voicing_version!=2:raise ValueError('未知初次自动伴随配音版本')
-    if vocal_entry_handover_version:
+    if vocal_entry_handover_version == 1:
         from continuous_accompaniment_seed import bind_vocal_entry_prototype
         bind_vocal_entry_prototype(shared, guitar)
     if isinstance(local_filling, list):
@@ -105,6 +105,10 @@ def initial_guitar_requests(shared, vocal, capo=None, companion_reference=None, 
             raise ValueError('局部减音与本次夹位、低音或原声旋律不符。')
         guitar['local_filling_omission'] = {**local_filling, 'original_note': deepcopy(note)}
         guitar['notes'].remove(note)
+    if vocal_entry_handover_version == 2:
+        # 二版只绑定局部减音后实际留下的自动伴奏。
+        from continuous_accompaniment_seed import bind_vocal_entry_prototype
+        bind_vocal_entry_prototype(shared, guitar)
     return guitar, requests
 
 
@@ -112,7 +116,7 @@ def _arrange_phrase_guitar(shared, vocal, capo=None, companion_reference=None, p
     from guitar_instrumental_register import prepare_instrumental_register, fingerprint
     articulation_version=2 if voice_context is not None else 1
     source_phrase_version = 1 if voice_context is not None else 0
-    vocal_entry_handover_version = 1 if voice_context is not None else 0
+    vocal_entry_handover_version = 2 if voice_context is not None else 0
     companion_voicing_version=3 if voice_context is not None else 2
     guitar, requests = initial_guitar_requests(shared, vocal, capo, companion_reference, fixed_capo,
         articulation_policy_version=articulation_version, source_phrase_version=source_phrase_version,

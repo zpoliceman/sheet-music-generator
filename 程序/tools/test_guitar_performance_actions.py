@@ -179,6 +179,74 @@ class ActionTests(unittest.TestCase):
                 expected = [e['id']+'_action' for e in effective_actions(view) if t<=e['start_tick']<t+1920]
                 self.assertCountEqual([e.attrib['id'] for e in root.findall('part/measure/direction')],expected)
 
+    def test_clipped_first_diagram_cannot_move_vocal_actions_into_outro_xml(self):
+        from export_timing_revision import build_xml, inspect_xml, local_view
+        from score_export import key_definition
+        p, g, bars = fixture()
+        voice = p['accepted_vocal_project']
+        voice.update(title='试奏', events=[], tempo_events=[dict(tick=0, bpm=120)],
+                     notation=dict(key=key_definition('C:major')))
+        p['shared_analysis'].update(input_binding=dict(vocal_project_sha256='fixture'),
+            sections=[dict(kind=kind, label=kind, start_tick=b['start_tick'], end_tick=b['end_tick'])
+                      for b, kind in zip(bars, ('vocal', 'outro'))])
+        for chord in g['readable_harmony']:
+            chord['key'] = voice['notation']['key']
+        g['fingering_diagrams'] = [dict(start_tick=884, end_tick=1920, chord_id='c0')]
+        g['notes'] = [n for n in g['notes'] if n['start_tick'] < 1920] + [note(1920), note(2160)]
+        g['default_pattern_actions'] = g['default_pattern_actions'][:1]
+        for tick in (1200, 1440, 1680):
+            n = note(tick)
+            g['notes'].append(n)
+            g['default_pattern_actions'].append(dict(id=f'p{tick}', kind='pluck', start_tick=tick,
+                action_span_ticks=120, note_ids=[n['id']], strings=[3]))
+        g['notes'].sort(key=lambda n: n['start_tick'])
+        before = deepcopy(p)
+        self.assertEqual(len(effective_actions(g)), 4)
+        xml = build_xml(p, 'guitar')
+        self.assertTrue(inspect_xml(xml, bars, 'guitar')['valid'])
+        first, outro = xml.findall('part/measure')
+        self.assertEqual(sorted(int(d.findtext('offset')) for d in first.findall('direction[@id]')),
+                         [0, 1200, 1440, 1680])
+        self.assertEqual(outro.findall('direction[@id]'), [])
+        self.assertEqual(effective_actions(local_view(p, bars[1], 'guitar')[2]), [])
+        self.assertEqual(p, before)
+
+    def test_unanchored_legacy_view_never_uses_diagram_offset(self):
+        from export_timing_revision import shift_rows
+        _, g, bars = fixture()
+        tick = bars[1]['start_tick']
+        old = dict(g, notes=[note(0, string=1)], fingering_diagrams=shift_rows(
+            [dict(chord_id='c0', start_tick=240, end_tick=tick)], tick))
+        xml = ET.fromstring('<score><part><measure/></part></score>')
+        add_xml_actions(xml, old, tick)
+        self.assertFalse(xml.findall('part/measure/direction'))
+
+    def test_pickup_and_manual_region_have_the_same_actions_as_global_playback(self):
+        from export_timing_revision import local_view
+        from score_export import key_definition
+        p, _, bars = fixture()
+        p = choose_second(p)
+        g = p['arrangements']['guitar']
+        p['accepted_vocal_project'].update(events=[], tempo_events=[dict(tick=0, bpm=120)],
+                                            notation=dict(key=key_definition('C:major')))
+        g['default_pattern_actions'].extend([
+            dict(id='air', kind='air', start_tick=960, action_span_ticks=120),
+            dict(id='release', kind='hold', start_tick=1800, action_span_ticks=240)])
+        views = [dict(bars[0], end_tick=960, pickup=True), dict(bars[0], start_tick=960, meter=[2, 4]), bars[1]]
+        original = deepcopy(p)
+        for bar in views:
+            start, end = bar['start_tick'], bar['end_tick']
+            local = local_view(p, bar, 'guitar')[2]
+            expected = [(e['id'], e['start_tick'] - start, e['action_span_ticks']) for e in effective_actions(g)
+                        if start <= e['start_tick'] < end]
+            self.assertEqual([(e['id'], e['start_tick'], e['action_span_ticks']) for e in effective_actions(local)],
+                             expected)
+            xml = ET.fromstring('<score><part><measure/></part></score>')
+            add_xml_actions(xml, local, end - start)
+            self.assertCountEqual([(d.get('id'), int(d.findtext('offset'))) for d in xml.findall('part/measure/direction')],
+                                  [(name + '_action', offset) for name, offset, _ in expected])
+        self.assertEqual(p, original)
+
     def test_default_audio_is_projected_once(self):
         from score_audio_delivery import delivery_parts
         from test_score_audio_delivery import project_with

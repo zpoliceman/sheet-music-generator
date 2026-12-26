@@ -410,13 +410,16 @@ def _polyphonic_melody(bindings, clock, sections, gate, cache_dir, expected_cach
                                .20 * min(1., len(event['views']) / 3), 5)))
         if event.get('rescue_verified'):
             output['notes'][-1].update(rescue_verified=True, rescue_reason=event['rescue_reason'])
+        if ir.get('voice_policy_version') == '3.3' and event.get('motif_id'):
+            output['notes'][-1].update({k: event[k] for k in
+                ('motif_id', 'phrase_id', 'motif_role', 'register_tier', 'recovered_by')})
     output['digest'] = fingerprint(output)
     return output
 
 
 def extract_melody(shared, vocal, guitar, gate, sources=None, *, source_dir=None, cache_dir=None,
                    expected_cache_sha256=None, voice_policy_version="3.2", ymt3_policy="auto",
-                   strum_context=None):
+                   strum_context=None, allow_empty=False):
     import os
     if ymt3_policy not in ("required", "auto", "off"):
         raise ValueError("未知转录策略")
@@ -426,7 +429,7 @@ def extract_melody(shared, vocal, guitar, gate, sources=None, *, source_dir=None
     bindings = resolve_sources(shared,sources,source_dir) if sources is not None else gate['source_bindings']
     clock = SongClock(vocal) if 'timing' in vocal else None
     sections = list(instrument_sections(shared, clock)) if clock is not None else []
-    if sections:
+    if sections or allow_empty:
         if enabled and not {'other', 'accompaniment'} <= bindings.keys():
             from polyphonic_ir_v3 import load_ymt3_cache
 

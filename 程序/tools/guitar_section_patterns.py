@@ -131,19 +131,47 @@ def constrain_section_choices(shared, phrases, details, selected):
     return groups
 
 
+def _confirmed_chord(chord):
+    return (chord.get('name') not in (None, '', 'N.C.') and chord.get('confirmed') is not False
+            and chord.get('root_pc') is not None and chord.get('bass_pc') is not None
+            and chord.get('quality') is not None and bool(chord.get('pitch_classes')))
+
+
+def _harmony_boundary(harmony, start, end, step):
+    """逐段核对半开区间，连两个拨弦点之间的小缺口也必须保留。"""
+    cursor = start
+    off_grid = False
+    for chord in harmony:
+        a, b = max(start, chord['start_tick']), min(end, chord['end_tick'])
+        if a >= b:
+            continue
+        if a != cursor or not _confirmed_chord(chord):
+            return 'preserve_no_chord_boundary'
+        if (b - start) % step:
+            off_grid = True
+        cursor = b
+    if cursor != end:
+        return 'preserve_no_chord_boundary'
+    return 'preserve_off_grid_chord_boundary' if off_grid else None
+
+
 def _editable_bars(project, blocks):
     # 演唱段稳定右手型：新增混合器乐边界及跨界延音保护，绝不为模板裁短已认可器乐。
     guitar=project['arrangements']['guitar'];notes=guitar['notes']; timeline = measure_timeline(project['accepted_vocal_project'])
     selected, exceptions = set(), []
     # 演唱段稳定右手型：新增已绑定原秒数的静默保护，不把真实停顿填成完整分解。
     evidence=SourceEvidence(project,{})
+    # 仅有音符的旧范围查询没有和声层。明确提供的空和声表则不能编入任何固定型。
+    harmony = guitar.get('readable_harmony')
+    if harmony is None and 'harmony' in project.get('shared_analysis', {}):
+        harmony = guitar_shared_view(project)['harmony']
     # A handover consists of the held note AND its new attack. They can
     # occupy different measures when the new attack falls on a bar line.
     handovers = [(r['note_id'], r['start_tick'], r['new_end_tick'])
                  for r in guitar.get('guitar_voice_entry_handover', {}).get('releases', [])]
     handovers.extend((r['note_id'], r['original_attack_tick'], r['new_end_tick'])
                      for r in guitar.get('continuous_boundary_releases', [])
-                     if r.get('vocal_entry_handover_version') == 1)
+                     if r.get('vocal_entry_handover_version') in (1, 2))
     by_id = {n['id']: n for n in notes}
     for block in blocks:
         for number in block['measures']:
@@ -167,6 +195,8 @@ def _editable_bars(project, blocks):
                     no_old_activity=not any(n['start_tick']<min(b,t+480) and n['end_tick']>t for n in local)
                     if r.get('available') and no_old_activity and r.get('accompaniment_rms',0.)<max(.001,peak*.025):
                         reason='preserve_confirmed_source_break';break
+            if reason is None and harmony is not None:
+                reason = _harmony_boundary(harmony, a, b, PATTERNS['arp_4_4_up']['step'])
             if reason:
                 exceptions.append({'measure': number, 'reason': reason, 'protected_note_ids': [n['id'] for n in fixed]})
             else: selected.add(number)
@@ -401,7 +431,9 @@ def _arrange_section_patterns(project, features=None, pattern_overrides=None, *,
     from guitar_full_grips import fixed_grip_mode
     fixed_grip = fixed_grip_mode(original['configuration'])
     blocks=section_blocks(project); selected,exceptions=_editable_bars(project,blocks)
-    if not blocks or not selected:raise ValueError('没有可独立整理的完整演唱小节，保留原工程')
+    if not blocks or (not selected and not any(r['reason'] in ('preserve_no_chord_boundary',
+            'preserve_off_grid_chord_boundary') for r in exceptions)):
+        raise ValueError('没有可独立整理的完整演唱小节，保留原工程')
     timeline=measure_timeline(project['accepted_vocal_project']); harmony=guitar_shared_view(project)['harmony']
     clock=SongClock(project['accepted_vocal_project']); intervals=[(timeline[n-1]['start_tick'],timeline[n-1]['end_tick']) for n in sorted(selected)]
     removed=[n for n in original['notes'] if _ordinary(original,n) and any(a<=n['start_tick']<b for a,b in intervals)]
@@ -428,9 +460,17 @@ def _arrange_section_patterns(project, features=None, pattern_overrides=None, *,
     for block in blocks:
         allow_omissions = False
         pattern_id,observation=_pattern_choice(project,block,features); pattern=PATTERNS[pattern_id]
+        # 稀疏四分型若跨越半拍换和弦，整段改用已有八分型，不能让某一拍跨和弦。
+        bars = [timeline[m-1] for m in block['measures'] if m in selected]
+        if pattern['step'] == 480 and any(_harmony_boundary(harmony, bar['start_tick'], bar['end_tick'], 480)
+                                          for bar in bars):
+            pattern_id = 'arp_3_4_up' if project['accepted_vocal_project']['timing']['meter'] == [3,4] else 'arp_4_4_up'
+            pattern = PATTERNS[pattern_id]
+            observation = {**observation, 'uniform_eighth_required_for_chord_boundary': True}
         if common_version==2 and any(m in selected for m in block['measures']):
             possibilities=[]
-            relevant=[h for h in harmony if any(h['start_tick']<timeline[m-1]['end_tick'] and h['end_tick']>timeline[m-1]['start_tick'] for m in block['measures'] if m in selected)]
+            relevant = [h for h in harmony if _confirmed_chord(h) and any(
+                max(h['start_tick'], bar['start_tick']) < min(h['end_tick'], bar['end_tick']) for bar in bars)]
             use_coverage = guitar['configuration'].get('complete_grip_motion_version') == 1
             def picking_orders(step):
                 standard = STANDARD_UPPERS + (STANDARD_FOUR_UPPERS if step == 240 else [])
@@ -489,7 +529,7 @@ def _arrange_section_patterns(project, features=None, pattern_overrides=None, *,
         for number in plan['arranged_measures']:
             bar=timeline[number-1]; a,b=bar['start_tick'],bar['end_tick']; step=pattern['step']
             for tick in range(a,b,step):
-                chord=next((h for h in harmony if h['start_tick']<=tick<h['end_tick'] and h.get('name')!='N.C.'),None)
+                chord=next((h for h in harmony if h['start_tick']<=tick<h['end_tick'] and _confirmed_chord(h)),None)
                 if chord is None:raise ValueError('演唱段固定型缺少已确认和声，不猜和弦：'+str(number))
                 if tick+step>chord['end_tick']:raise ValueError('固定型跨过非整拍和弦边界，须先核对和声')
                 capo=capo_at(guitar,tick); key=(int(chord['root_pc']),chord['quality'],int(chord['bass_pc']),capo)
@@ -787,6 +827,9 @@ def assess_section_patterns(project, baseline=None):
         signatures=[]
         for number in section['arranged_measures']:
             row=timeline[number-1];a,b=row['start_tick'],row['end_tick'];step=pattern['step']
+            if _harmony_boundary(harmony, a, b, step):
+                errors.append('stable_pattern_harmony_boundary:'+str(number))
+                continue
             notes=sorted((n for n in guitar['notes'] if a<=n['start_tick']<b),key=lambda n:n['start_tick'])
             pairs_at_tick = {tick:spec for tick,spec in reviewed_pairs.items() if a<=tick<b}
             for pair in section_pairs(section):

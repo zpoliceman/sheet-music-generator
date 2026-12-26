@@ -28,6 +28,16 @@ class Source:
         return self.plan['actual_measure_timeline']
 
 
+def guitar_legato_ticks(source):
+    from accompaniment_policy import uses_v311_plan
+    from guitar_performance_actions import effective_techniques
+
+    guitar = getattr(source, 'project', {}).get('arrangements', {}).get('guitar', {})
+    if not uses_v311_plan(guitar.get('default_right_hand_policy_version')):
+        return set()
+    return {t['target_tick'] for t in effective_techniques(guitar) if t.get('right_hand_reattack') is False}
+
+
 def _release(folder, title, files):
     matches = []
     for path in folder.glob('*/*/binding.json'):
@@ -54,6 +64,29 @@ def _release(folder, title, files):
             legacy._digest(packet['accepted_vocal_project'])!=printed['voice_sha256'] or
             legacy._digest(packet['actual_measure_timeline'])!=printed['timeline_sha256']):
         raise ValueError(f'{title} 独立钢琴工程与发布绑定不符')
+    from accompaniment_policy import has_motifs, KEY, uses_precise_plan, voice_for
+    if has_motifs(binding) or has_motifs(printed):
+        from piano_v2_stage import unpack
+        from instrumental_finalization_v2 import require_project_policy
+        if (base.name != 'release_v33' or binding.get(KEY) != printed.get(KEY)
+                or binding.get('voice_policy_version') != voice_for(printed[KEY])):
+            raise ValueError('独立工程目录、伴奏或声部版本错误')
+        precise = uses_precise_plan(printed[KEY])
+        if not precise:
+            unpack(base/'piano.json.gz')
+        project = json.loads(legacy._checked(base/'prepared/project.json', printed['prepared_sha256']))
+        ir = require_project_policy(project, printed[KEY])
+        if precise:
+            unpack(base/'piano.json.gz',original=project)
+        replay = project['arrangements']['guitar']['instrumental_voice_replay']
+        if (ir['cache_sha256'] != printed['cache_sha256']
+                or replay['performance_protocol']['digest'] != binding['protocol']
+                or replay['instrumental_evidence']['digest'] != printed['evidence_digest']):
+            raise ValueError('跟谱来源与实印转录缓存、演奏协议或器乐证据不符')
+        if precise and (printed['performance_protocol']!=replay['performance_protocol']['version']
+                or printed['protocol_digest']!=binding['protocol']
+                or packet['accompaniment_v38']!=replay['instrumental_evidence']['accompaniment_v38']):
+            raise ValueError('跟谱钢琴快照与吉他共享计划不符')
     return base, printed
 
 

@@ -6,6 +6,15 @@ VOCAL_ENTRY_POLICY = {'version': 1, 'scope': 'fresh_automatic_vocal_bass_prototy
                       'new_entry_requires_same_pitch_and_string': True,
                       'source_lead_shared_voice_manual_lock_and_independent_voice_excluded': True,
                       'source_attack_claimed': False, 'requires_review': True}
+VOCAL_ENTRY_POLICY_V2 = {**VOCAL_ENTRY_POLICY, 'version': 2,
+                         'scope': 'fresh_automatic_vocal_bass_and_generated_harmony',
+                         'harmony_requires_same_string_fret_and_pitch': True}
+
+
+def _entry_policy(version):
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError('未知唱段自动低音交接策略。')
+    return VOCAL_ENTRY_POLICY if version == 1 else VOCAL_ENTRY_POLICY_V2
 
 
 def _locked(note, arrangement):
@@ -27,11 +36,29 @@ def _automatic_vocal_bass(shared, arrangement, note):
                 for section in shared.get('sections', [])))
 
 
+def _entry_prototype(shared, arrangement, note, version):
+    if version == 1:
+        return _automatic_vocal_bass(shared, arrangement, note)
+    from guitar_generated_companion_voicing import PROTECTED
+    if _locked(note, arrangement) or any(note.get(k) for k in PROTECTED):
+        return False
+    if note.get('role') == 'bass':
+        return _automatic_vocal_bass(shared, arrangement, note)
+    # 由初次编配的和弦配音器明确标记，不能仅凭伴奏角色或低音弦推断。
+    return (note.get('role') == 'harmony' and note.get('section') == 'vocal'
+            and note.get('source_request_pitch_midi') is None and note.get('source_voice_id') is None
+            and note['pitch_midi'] % 12 in (note.get('generated_companion_chord_pitch_classes') or ())
+            and any(s['kind'] == 'vocal' and s['start_tick'] <= note['start_tick'] < s['end_tick']
+                    for s in shared.get('sections', ())))
+
+
 def bind_vocal_entry_prototype(shared, guitar):
     """Called only by the new initial scaffold constructor, before user edits."""
     from guitar_instrumental_register import fingerprint
-    notes = [deepcopy(note) for note in guitar['notes'] if _automatic_vocal_bass(shared, guitar, note)]
-    guitar['vocal_entry_prototype_source'] = {'version': 1, 'policy': deepcopy(VOCAL_ENTRY_POLICY),
+    version = guitar.get('configuration', {}).get('vocal_entry_handover_version', 1)
+    policy = _entry_policy(version)
+    notes = [deepcopy(note) for note in guitar['notes'] if _entry_prototype(shared, guitar, note, version)]
+    guitar['vocal_entry_prototype_source'] = {'version': version, 'policy': deepcopy(policy),
         'notes': notes, 'notes_sha256': fingerprint(notes), 'manual_approval_claimed': False}
 
 
@@ -40,20 +67,25 @@ def _bound_vocal_prototypes(shared, arrangement):
     from score_export import read_json, sha256
     from guitar_instrumental_register import fingerprint
     info = arrangement.get('guitar_voice_plan', {})
+    version = arrangement['configuration']['vocal_entry_handover_version']
+    policy = _entry_policy(version)
     path = local_path(info.get('source_path', ''))
     local = arrangement.get('vocal_entry_prototype_source', {})
-    if (info.get('vocal_entry_handover_version', 0) != 1 or not path.is_file()
+    if (info.get('vocal_entry_handover_version', 0) != version or not path.is_file()
             or sha256(path) != info.get('source_sha256')):
         raise ValueError('新唱段低音交接缺少绑定的初次原型来源。')
     source = read_json(path)
     stored = source['arrangement'].get('vocal_entry_prototype_source')
-    if (source['recipe'].get('vocal_entry_handover_version', 0) != 1 or stored != local
-            or source['arrangement']['configuration'].get('vocal_entry_handover_version', 0) != 1
+    if (source['recipe'].get('vocal_entry_handover_version', 0) != version or stored != local
+            or source['arrangement']['configuration'].get('vocal_entry_handover_version', 0) != version
             or source['shared']['input_binding'] != shared['input_binding']
             or source['shared'].get('sections') != shared.get('sections')
-            or local.get('version') != 1 or local.get('policy') != VOCAL_ENTRY_POLICY
+            or local.get('version') != version or local.get('policy') != policy
             or fingerprint(local.get('notes', [])) != local.get('notes_sha256')):
         raise ValueError('新唱段低音原型、配方或来源摘要不一致。')
+    if version == 2 and (len({n['id'] for n in local['notes']}) != len(local['notes'])
+                         or not all(_entry_prototype(shared, source['arrangement'], n, version) for n in local['notes'])):
+        raise ValueError('唱段交接原型重复或含受保护声部。')
     return {note['id']: note for note in local['notes']}, info['source_sha256'], source['arrangement']
 
 
@@ -62,30 +94,43 @@ def _fresh_entry_release(shared, arrangement, note, entries, originals, source_s
     from guitar_capo import capo_at
     from accompaniment_arrange import TUNING
     original = originals.get(note['id'])
-    if original is None or not _automatic_vocal_bass(shared, arrangement, note):
+    version = arrangement.get('configuration', {}).get('vocal_entry_handover_version', 1)
+    policy = _entry_policy(version)
+    if original is None or not _entry_prototype(shared, arrangement, note, version):
         return None
+    harmony = note['role'] == 'harmony'
     fields = ('id', 'start_tick', 'end_tick', 'pitch_midi', 'string', 'fret', 'role',
               'source_melody_id', 'source_request_pitch_midi', 'source_voice_id', 'voice_realization_group')
+    if harmony:
+        fields += ('chord_id', 'section', 'onset_origin', 'generated_companion_chord_pitch_classes')
     if any(note.get(field) != original.get(field) for field in fields):
         return None
     tick = next((tick for tick in entries if note['start_tick'] < tick < note['end_tick']), None)
-    if tick is None or tick - note['start_tick'] < VOCAL_ENTRY_POLICY['minimum_note_ticks']:
+    if tick is None or tick - note['start_tick'] < policy['minimum_note_ticks']:
         return None
     chord = next((chord for chord in shared.get('harmony', []) if chord['start_tick'] <= tick < chord['end_tick']), None)
     if chord is None:
         return None
+    if harmony and (chord['start_tick'] != tick or not chord.get('phrase_id') or chord.get('name') == 'N.C.'):
+        return None
     repair_entries = shared.get('method', {}).get('automatic_bass_change_entries', ())
-    change = chord['start_tick'] == tick and chord['id'] in repair_entries
+    change = not harmony and chord['start_tick'] == tick and chord['id'] in repair_entries
     if not change and note['pitch_midi'] % 12 != chord.get('bass_pc'):
         return None
     capo = capo_at(arrangement, tick)
     shape, mapped = shape_for(chord, capo)
     string = mapped['B']
-    pitch = TUNING[string] + capo + shape['frets'][str(string)]
+    fret = shape['frets'][str(string)]
+    pitch = TUNING[string] + capo + fret
+    if harmony and (note['fret'] != fret or capo_at(arrangement, note['start_tick']) != capo):
+        return None
     if note['string'] != string or pitch % 12 != chord['bass_pc'] or (not change and note['pitch_midi'] != pitch):
         return None
     return {'note_id': note['id'], 'old_end_tick': note['end_tick'], 'new_end_tick': tick,
-            'reason': 'fresh_automatic_vocal_bass_handed_to_complete_entry', 'vocal_entry_handover_version': 1,
+            'reason': ('generated_vocal_harmony_handed_to_same_bass' if harmony
+                       else 'fresh_automatic_vocal_bass_handed_to_complete_entry'),
+            'vocal_entry_handover_version': version,
+            **({'fret': fret, 'prototype_role': note['role']} if harmony else {}),
             'source_prototype_notes_sha256': arrangement['vocal_entry_prototype_source']['notes_sha256'],
             'bound_source_sha256': source_sha256, 'original_attack_tick': note['start_tick'],
             'pitch_midi': pitch, 'string': string, 'entry_chord_id': chord['id'],
@@ -102,13 +147,12 @@ def validate_vocal_entry_handover(shared, vocal, arrangement):
                 row.get('vocal_entry_handover_version') for row in arrangement.get('continuous_boundary_releases', [])):
             raise ValueError('唱段低音交接记录不能降级旧规则。')
         return {'valid': True, 'version': 0, 'handover_count': 0}
-    if type(version) is not int or version != 1:
-        raise ValueError('未知唱段自动低音交接策略。')
+    _entry_policy(version)
     originals, _, scaffold = _bound_vocal_prototypes(shared, arrangement)
     if not shared.get('phrase_harmony_plan'):
         if arrangement.get('continuous_boundary_releases'):
             raise ValueError('唱段低音交接缺少完整乐句计划。')
-        return {'valid': True, 'version': 1, 'handover_count': 0}
+        return {'valid': True, 'version': version, 'handover_count': 0}
     from phrase_harmony_plan import arrangement_view
     active = arrangement_view(shared, vocal)
     # Expected releases depend on the immutable initial scaffold. A newly added
@@ -118,7 +162,7 @@ def validate_vocal_entry_handover(shared, vocal, arrangement):
         for key in ('source_path', 'source_sha256', 'vocal_entry_handover_version')}
     stage['notes'] = [deepcopy(note) for note in originals.values()]
     release_ordinary_boundary_tails(active, {'guitar': stage}, first_source=bool(vocal.get('first_source_meter_correction')))
-    expected = [row for row in stage.get('continuous_boundary_releases', []) if row.get('vocal_entry_handover_version') == 1]
+    expected = stage.get('continuous_boundary_releases', [])
     provided = arrangement.get('continuous_boundary_releases', [])
     if provided != expected:
         raise ValueError('唱段低音交接记录不能从完整初次原型重建。')
@@ -128,16 +172,19 @@ def validate_vocal_entry_handover(shared, vocal, arrangement):
     for row in expected:
         old = originals[row['note_id']]
         note = actual.get(row['note_id'])
-        if (note is None or not _automatic_vocal_bass(shared, arrangement, note)
+        if (note is None or not _entry_prototype(shared, arrangement, note, version)
                 or any(note.get(key) != old.get(key) for key in old if key != 'end_tick') or note['end_tick'] != row['new_end_tick']):
             raise ValueError('唱段低音交接改变原攻击或受保护原型：' + row['note_id'])
         attacks = [new for new in arrangement['notes'] if new.get('phrase_harmony_generated')
             and new.get('role') == 'bass' and new.get('chord_id') == row['entry_chord_id']
             and new['start_tick'] == row['new_end_tick'] and new['end_tick'] > new['start_tick']
             and new['pitch_midi'] == row['pitch_midi'] and new['string'] == row['string']]
-        if len(attacks) != 1:
+        if len(attacks) != 1 or ('fret' in row and attacks[0].get('fret') != row['fret']):
             raise ValueError('唱段换低音时，指定琴弦上应当恰好拨一次记录的新音：' + row['note_id'])
-    return {'valid': True, 'version': 1, 'handover_count': len(expected)}
+        if 'fret' in row and any(n is not attacks[0] and n.get('string') == row['string']
+                                  and n['start_tick'] <= row['new_end_tick'] < n['end_tick'] for n in actual.values()):
+            raise ValueError('唱段交接的新起音与其他同弦发声冲突。')
+    return {'valid': True, 'version': version, 'handover_count': len(expected)}
 
 
 # 连续源拍序与人声联合重解通用修复：新增旧普通循环来源识别，不能把移轴后的自动模板当成器乐录音。
@@ -228,12 +275,12 @@ def release_ordinary_boundary_tails(shared, originals, first_source=False):
                       if not p['action'].startswith('preserve_source') and not p['start_tick'] % pulse})
     for arrangement in originals.values():
         version = arrangement.get('configuration', {}).get('vocal_entry_handover_version', 0)
-        if type(version) is not int or version not in (0, 1):
+        if type(version) is not int or version not in (0, 1, 2):
             raise ValueError('未知唱段自动低音交接策略。')
-        prototypes, source_sha256, _ = _bound_vocal_prototypes(shared, arrangement) if version == 1 else ({}, None, None)
+        prototypes, source_sha256, _ = _bound_vocal_prototypes(shared, arrangement) if version else ({}, None, None)
         releases = []
         for note in arrangement['notes']:
-            if version == 1:
+            if version:
                 if not ordinary(shared, note):
                     record = _fresh_entry_release(shared, arrangement, note, entries, prototypes, source_sha256)
                     if record:

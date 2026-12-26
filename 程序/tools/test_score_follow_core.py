@@ -62,6 +62,81 @@ class Core(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode(Image.effect_noise((1100,1100),90).convert('RGB'))
 
+    def test_piano_chord_spanning_tie(self):
+        if str(HTML) not in sys.path:
+            sys.path.insert(0,str(HTML))
+        from piano_printing import browser
+        from platform_runtime import CHROME
+        from playwright.sync_api import sync_playwright
+
+        # Use the real SVG text metrics, collision audit and final follow coordinates.
+        scenario = """({mode,top}) => {
+            const paper=document.createElement('section')
+            paper.className='page'
+            document.body.append(paper)
+            const g=make(paper,'svg',{class:'row',viewBox:'0 0 184 82',style:'top:24mm'})
+            const defs=make(g,'defs')
+            make(defs,'circle',{id:'head',r:.5})
+            const ink=make(g,'g',{class:'ink','data-staff':0})
+            const head=make(make(ink,'g',{class:'note',id:'v'}),'g',{class:'notehead'})
+            make(head,'use',{href:'#head',x:20.5,y:22.9})
+            const right=mode==='blocked'?24:54
+            for(const y of Y) {
+                const staff=make(g,'g',{class:'staff'})
+                for(let j=0;j<5;j++) make(staff,'path',{d:'M4 '+(y+j*H/4)+' H'+right})
+            }
+            stroke(g,right,9,right,15).setAttribute('class','vbar')
+            stroke(g,right,43,right,68).setAttribute('class','pbar')
+            const note={id:'v',staff:1,t:0}
+            if(mode==='lyric'||mode==='blocked') note.lyric={text:'la'}
+            const bars=[{number:1,l:4,r:right,start:0,end:1920,notes:[note],chords:[{id:'c',text:'D♭',at:0}],cues:[],pedals:[]}]
+            if(mode==='legacy') {
+                make(make(g,'g',{class:'stem'}),'path',{d:'M19 28 V'+(top+.1)})
+            } else if(mode!=='clear') {
+                const tie=make(g,'g',{class:'tie id-test spanning'})
+                make(tie,'path',{d:'M17.841 33.527 L20.497 32.499'})
+                make(make(g,'g',{class:'stem'}),'path',{d:'M19.5 35.1 V41'})
+            }
+            const stats={warnings:[],count:0,chords:0,lyrics:0,minWidthScale:1,maxShift:0,minStaff:100,barError:0}
+            annotate(g,bars,stats)
+            inspect(g,bars,stats)
+            const hit=followRow(g,bars).bars[0].hits.find(h=>h[4]==='chord')
+            const chord=g.querySelector('.chordName'), box=rect(chord,g.getBoundingClientRect())
+            const transform=chord.getAttribute('transform')
+            const screen=chord.getBoundingClientRect(), p=paper.getBoundingClientRect()
+            const target=[0,((screen.left+screen.right)/2-p.left)/p.width,(screen.top-p.top)/p.height,(screen.bottom-p.top)/p.height,'chord']
+            paper.remove()
+            return {transform,box,hit,target,warnings:stats.warnings}
+        }"""
+        with sync_playwright() as pw:
+            chromium = pw.chromium.launch(headless=True, executable_path=CHROME)
+            page = chromium.new_page()
+            page.emulate_media(media='print')
+            page.set_content(browser.HTML)
+            page.add_script_tag(path=str(HTML/'piano_printing/layout.js'))
+            normal = page.evaluate(scenario, dict(mode='clear'))
+            self.assertFalse(normal['warnings'])
+            self.assertIsNone(normal['transform'])
+            for mode in ('legacy', 'tie', 'lyric', 'blocked'):
+                with self.subTest(mode=mode):
+                    result = page.evaluate(scenario, dict(mode=mode, top=normal['box']['t']))
+                    self.assertEqual(result['hit'], result['target'])
+                    if mode=='blocked':
+                        # A shift outside the bar would clear the tie. Keep the failure visible.
+                        self.assertIn('chordName', [w[1] for w in result['warnings']])
+                        self.assertIn('标记与音符相交', [w[1] for w in result['warnings']])
+                        continue
+                    self.assertEqual(result['warnings'], [])
+                    if mode=='legacy':
+                        self.assertEqual(result['transform'], 'translate(0 0.6)')
+                    elif mode=='tie':
+                        self.assertLess(result['box']['b']+.18, 32.499)
+                        self.assertAlmostEqual(result['box']['l'], normal['box']['l'], places=2)
+                    else:
+                        self.assertGreater(result['box']['l'], 20.497+.18)
+                        self.assertLessEqual(result['box']['r'], 54-.35)
+            chromium.close()
+
     def test_piano_print(self):
         sys.path.insert(0,str(HTML))
         from piano_printing import browser
@@ -106,6 +181,10 @@ class Core(unittest.TestCase):
             self.assertLess(report[0]['residual_mm'],.25)
 
     def test_library(self):
+        from piano_v2_source import ROOT, RECEIVED, manifest_path
+        manifest = json.loads(manifest_path(ROOT/RECEIVED).read_bytes())
+        total = manifest['songs']
+        self.assertGreaterEqual(total, 24)
         counts = Counter()
         ids = set()
         midi = []
@@ -122,6 +201,7 @@ class Core(unittest.TestCase):
                 error = max(abs(audio_seconds(s.clock,b['start_tick'])-b['start_seconds']) for b in s.bars)
                 self.assertAlmostEqual(error,.06)
             elif s.title=='孙燕姿 - 银泰':
+                self.assertEqual(s.mode, 'release_v33')
                 self.assertTrue(s.timing['full_recording'])
                 self.assertAlmostEqual(s.timing['duration_seconds'],263.12)
                 self.assertLess(s.timing['score_end_seconds'],s.timing['duration_seconds'])
@@ -130,9 +210,11 @@ class Core(unittest.TestCase):
                 self.assertAlmostEqual(audio_seconds(s.clock,timeline(s,'vocal')[0]['start_tick']),20.46)
             elif s.title=='孙燕姿 - 遇见':
                 self._navigation(s)
-        self.assertEqual(counts,dict(installed=20,rebuilt=3,release_v33=1))
-        self.assertEqual(len(ids),24)
-        self.assertEqual(len(midi),48)
+        self.assertIn(song_id('孙燕姿 - 银泰'), ids)
+        self.assertEqual(counts,dict(installed=20,rebuilt=3,release_v33=total-23))
+        self.assertGreaterEqual(counts['release_v33'], 1)
+        self.assertEqual(len(ids),total)
+        self.assertEqual(len(midi),2*total)
         self.assertLessEqual(max(midi),.1)
 
     def _ordinary_words(self,s):

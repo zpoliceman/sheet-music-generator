@@ -89,12 +89,44 @@ class Editor:
         files = (*files, 'guitar_pattern_live_score.py')
         # 扫弦箭头与实际弦组记谱修正：新增箭头绘制规则参与缓存指纹，旧柱式预览不能被继续复用。
         files = (*files, 'guitar_strum_notation.py', 'guitar_complete_grip_motion.py', 'right_hand_audition.py',
-                 'printed_guitar_baseline.py','default_guitar_patterns.py','default_guitar_song_plan.py',
+                 'accompaniment_policy.py','default_guitar_song_plan_v21.py','vocal_guitar_strum_evidence.py',
+                 'default_guitar_song_plan_v22.py','guitar_strum_continuity.py',
+                 'default_guitar_windows_v22.py','instrumental_pure_strum_v2.py',
+                 'strum_transcription_evidence.py','strum_transcription_solver.py','strum_effective_gate.py',
+                 'strum_interlude_v37.py',
+                 'accompaniment_observations_v38.py',
+                 'vocal_cleanup_v38.py',
+                 'accompaniment_plan_v38.py','accompaniment_plan_v39.py','accompaniment_plan_v310.py',
+                 'default_guitar_song_plan_v24.py','default_guitar_song_plan_v25.py','default_guitar_song_plan_v26.py',
+                 'accompaniment_observations_v311.py','accompaniment_plan_v311.py','accompaniment_phrase_recovery.py',
+               'guitar_phrase_correspondence.py','guitar_articulation_evidence.py','default_guitar_song_plan_v27.py',
+    'accompaniment_plan_v312.py','default_guitar_song_plan_v28.py',
+               'guitar_harmony_coverage.py','guitar_source_bass_acceptance.py',
+                 'measure_row_policy.py',
+                 'instrumental_pure_strum_v4.py',
+                 'guitar_instrumental_expression.py',
+                 'accompaniment_rebar.py',
+                 'reviewed_bar_boundaries.py',
+                 'piano_v2_notation.py',
+                 '../desktop/prepare_vocal_print.py',
+                 '../desktop/print_score.py',
+                 'harmony_v2_guitar.py',
+                 'score_follow_render.py','score_follow_sources.py','score_follow_schema.py',
+                 'guitar_repeat_score.py',
+                 'instrumental_pure_strum_v3.py','default_guitar_song_plan_v23.py','source_accompaniment_quality.py',
+                 'piano_original_v38.py','piano_v2_form.py','piano_v2_patterns.py','piano_v2_fingering.py','piano_v2_validate.py','piano_v2_pedal.py','piano_v2_voicing.py','instrumental_fingerstyle_v2.py',
+                 'piano_v2_source.py','piano_v2_arrange.py','piano_v2_stage.py',
+                 'audit_piano_v2.py','piano_v2_audio.py','../desktop/pdf_delivery.py',
+                 'instrumental_entry_gate.py','polyphonic_ir_v3.py','voice_decomposition_v3.py',
+                 'guitar_variable_repeat.py','guitar_performing_score.py','shared_original_picking.py',
+                 'instrumental_finalization_v2.py','printed_guitar_baseline.py','default_guitar_patterns.py','default_guitar_song_plan.py',
                  'default_guitar_realization.py','data/default_guitar_patterns.json','score_audio_delivery.py',
                  'guitar_performance_actions.py','guitar_rhythm_beams.py','instrumental_pure_strum.py',
                  'instrumental_techniques.py','guitar_technique_notation.py','guitar_finger_continuity.py',
                  'accompaniment_vocal_playback.py',
-                 'guitar_print_guides.py','instrumental_arrangement_v2.py','instrumental_rhythm_v2.py')
+                 'guitar_print_guides.py','instrumental_arrangement_v2.py','instrumental_rhythm_v2.py',
+                 '../HTML/scripts/prepare_print_source.py','../HTML/printing/performance.py',
+                 '../HTML/printing/performance_voice.py','../HTML/printing/lyric_fit.py')
         from score_audio_delivery import PLAYBACK_DYNAMICS_VERSION
         self.code_identity=hashlib.sha256(PLAYBACK_DYNAMICS_VERSION.encode() + b''.join((Path(__file__).parent/name).read_bytes() for name in files)).hexdigest()
         self.print_queue = ExportQueue('right_hand')
@@ -141,7 +173,7 @@ class Editor:
         project = self.load(identity)['project']
         return {**describe_source(project), 'title':self.projects[identity]['title'],
                 'draft_needs_review':(project.get('automatic_draft') or {}).get('status') == 'needs_review',
-                'audition':song_audio(project,self.projects[identity]['path'].parent,identity),
+                'audition':song_audio(project,self.projects[identity]['path'].parent,identity,self.workspace/'audition'),
                 'save_directory':str(destination(self,ROOT,identity)[0]),
                 'display_measure_offset':int(measure_timeline(project)[0]['pickup']),
                 # 初始默认完整谱与歌词对照：保留旧原谱链接字段，新增完整展开谱优先地址。

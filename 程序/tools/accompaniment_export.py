@@ -69,6 +69,12 @@ def guitar_region_at(arrangement,tick):
 
 # 常用指型与器乐独奏：新增整行无演唱时只画TAB；边界小节有任何真实人声音符则保留简谱。
 def instrumental_guitar_row(shared,vocal,first,last):
+    if 'vocal_cleanup_v38' in vocal:
+        timeline = vocal['timing']['measure_timeline']
+        if (any(first<=r['measure']<=last and r.get('pitch_midi') is not None for r in vocal['events'])
+                or any(timeline[first-1]['start_tick']<=r.get('start_tick',r.get('tick',0))<timeline[last-1]['end_tick']
+                       for r in vocal.get('unpitched_lyric_cues',()))):
+            return False
     bar=vocal['statistics']['bar_ticks'];start=(first-1)*bar;end=last*bar
     if any(s['kind']=='vocal' and s['start_tick']<end and s['end_tick']>start for s in shared.get('sections',[])):
         return False
@@ -151,13 +157,13 @@ def xml_attributes(parent, key, meter, instrument, capo=0, initial=False, capo_c
 
 
 # 和弦弹唱与伴奏编配：新增多声部切片，长音跨攻击/小节以真实延音保留，不缩成等长和弦。
-def _exact_slices(a,b,bar):
+def _exact_slices(a,b,bar,*,grid=120):
     """Keep the exact acoustic release in divisions with a proportional notated value."""
-    if a%120==0 and b%120==0:
+    if a%grid==0 and b%grid==0:
         return score.split_interval(a,b,bar)
     from fractions import Fraction
     length=b-a
-    ticks,kind,dots=min((d for d in score.DURATIONS if d[0]>=120),key=lambda d:abs(d[0]-length))
+    ticks,kind,dots=min((d for d in score.DURATIONS if d[0]>=grid),key=lambda d:abs(d[0]-length))
     ratio=Fraction(ticks,length)
     return [dict(start_tick=a,duration_ticks=length,type=kind,dots=dots,ratio=ratio)]
 
@@ -196,6 +202,10 @@ def _export_final_guitar(project, output):
 def build_musicxml(shared,vocal,arrangement):
     # 4/4可选右手与实时谱面试听：新增自然余音只在记谱视图按拍写，实际工程及发声时刻不改。
     from guitar_pattern_performance import notation_notes
+    from accompaniment_policy import KEY, uses_v310_plan
+    final = arrangement.get('instrumental_arrangement_v2',{})
+    grid = 60 if (uses_v310_plan(final.get(KEY))
+                  or uses_v310_plan(arrangement.get('default_right_hand_policy_version'))) else 120
     if arrangement.get('natural_release_notation'):
         arrangement={**arrangement,'notes':notation_notes(arrangement)}
     # 相似乐句和弦框架复用：新增公开XML入口也读取实际和弦，避免直接调用仍打印旧标签。
@@ -306,8 +316,8 @@ def build_musicxml(shared,vocal,arrangement):
                 if lane_index==0 and a in chord_starts:
                     chord=harmony_at(shared,a)
                     if chord['name']!='N.C.':xml_harmony(measure,chord)
-                slices=_exact_slices if arrangement.get('instrumental_arrangement_v2') else score.split_interval
-                for duration in slices(a,b,bar):
+                slices = _exact_slices(a,b,bar,grid=grid) if final else score.split_interval(a,b,bar)
+                for duration in slices:
                     tick=duration['start_tick'];length=duration['duration_ticks']
                     if not active:
                         node=tag(measure,'note',id=f'{instrument}_rest_{number}_{hand}_{tick}')
@@ -380,13 +390,24 @@ def build_musicxml(shared,vocal,arrangement):
         if number==vocal['statistics']['measure_count']:
             tag(tag(measure,'barline',location='right'),'bar-style','light-heavy')
     # 4/4可选右手与实时谱面试听：新增显式动作的XML方向与空扫说明，既有无选择输出不变。
-    from guitar_pattern_performance import add_xml_actions
+    from guitar_pattern_performance import add_xml_actions, add_xml_techniques
     add_xml_actions(root,arrangement,bar)
+    if instrument=='guitar' and not arrangement.get('_local_pattern_actions'):
+        add_xml_techniques(root,arrangement,fragment_map)
     return root,fragment_map
 
 
 # 和弦弹唱与伴奏编配：新增独立多声部解析器，真实cursor/backup/chord/延音合并后与工程比较。
-def parse_musicxml_notes(root):
+def xml_fragment_source(identity, measure):
+    # Stitched fragments share their measure's internal ID prefix. The printed
+    # measure number can start at zero when the score has a pickup.
+    prefix = re.match(r'm[0-9]+_', measure.get('id', ''))
+    if prefix:
+        identity = identity.removeprefix(prefix.group())
+    return identity.rsplit('_fragment_', 1)[0]
+
+
+def _musicxml_fragments(root):
     fragments=defaultdict(list);ids=set();errors=[];absolute=0;division=PPQ;voice_lengths=[]
     for measure in root.findall('part/measure'):
         if measure.find('attributes/divisions') is not None:division=int(measure.findtext('attributes/divisions'))
@@ -405,12 +426,17 @@ def parse_musicxml_notes(root):
                 maximum=max(maximum,cursor)
                 if child.find('pitch') is not None:
                     midi=score.PITCH_CLASS[child.findtext('pitch/step')]+int(child.findtext('pitch/alter','0'))+12*(int(child.findtext('pitch/octave'))+1)
-                    original=identity.split('_fragment_')[0]
+                    original=xml_fragment_source(identity or '', measure)
                     fragments[original].append({'start_tick':absolute+start,'end_tick':absolute+start+length,'pitch_midi':midi,
                                                 'staff':int(child.findtext('staff','1')),'string':child.findtext('notations/technical/string'),
                                                 'fret':child.findtext('notations/technical/fret'),
-                                                'ties':sorted(t.get('type') for t in child.findall('tie'))})
+                                                'ties':sorted(t.get('type') for t in child.findall('tie')), 'node':child})
         voice_lengths.append(maximum);absolute+=maximum
+    return fragments, errors, voice_lengths, absolute, len(ids)
+
+
+def parse_musicxml_notes(root):
+    fragments, errors, voice_lengths, absolute, count = _musicxml_fragments(root)
     merged={}
     for identity,rows in fragments.items():
         rows.sort(key=lambda x:x['start_tick']);first=rows[0]
@@ -419,8 +445,8 @@ def parse_musicxml_notes(root):
             if row['ties']!=expected:errors.append('invalid_tie_chain:'+identity)
             if row['pitch_midi']!=first['pitch_midi']:errors.append('tie_changed_pitch:'+identity)
             if i and rows[i-1]['end_tick']!=row['start_tick']:errors.append('tie_gap_or_overlap:'+identity)
-        merged[identity]={**first,'end_tick':rows[-1]['end_tick']}
-    return merged,{'valid':not errors,'errors':errors,'measure_lengths':voice_lengths,'total_ticks':absolute,'fragment_count':len(ids)}
+        merged[identity]={**{k:v for k,v in first.items() if k != 'node'},'end_tick':rows[-1]['end_tick']}
+    return merged,{'valid':not errors,'errors':errors,'measure_lengths':voice_lengths,'total_ticks':absolute,'fragment_count':count}
 
 
 # 和弦弹唱与伴奏编配：新增分通道试听MIDI，吉他逐弦通道避免同音异弦被提前关断。

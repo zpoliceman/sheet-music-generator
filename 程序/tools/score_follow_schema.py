@@ -196,6 +196,11 @@ def validate(data,source):
     ref = source.files[part+'_pdf']
     require(data['pdf_sha256']==ref['sha256'] and len(data['pages'])==ref['pages'],'PDF 绑定不符')
     bars = timeline(source,part)
+    legato_ticks = set()
+    if part == 'guitar':
+        from score_follow_sources import guitar_legato_ticks
+
+        legato_ticks = guitar_legato_ticks(source)
     systems = {r['id']:r for r in data['systems']}
     counts = Counter(r['page'] for r in systems.values())
     # A vocal print may end with a review-only lyrics page. Verification
@@ -228,6 +233,10 @@ def validate(data,source):
         require(anchors[0]==[0,l] and anchors[-1]==[b-a,r] and
                 all(t<u and x<y for (t,x),(u,y) in zip(anchors,anchors[1:])),f'拍位不递增 {i+1}')
         anchor_ticks = {point[0] for point in anchors}
+        if legato_ticks:
+            tab_ticks = {a+t for t,_,_,_,kind in v['note_hits'] if kind in ('tab', 'fret')}
+            require(all(t in tab_ticks and t-a in anchor_ticks for t in legato_ticks if a <= t < b),
+                    f'第 {i+1} 小节缺少左手连音的跟谱拍位')
         for t,x,y,z,k in v['note_hits']:
             require(0<=t<b-a and 0<=x<=1 and 0<=y<z<=1 and k,
                     f'第 {i+1} 小节音符越界 {t,x,y,z,k} / {b-a}')

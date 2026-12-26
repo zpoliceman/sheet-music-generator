@@ -44,11 +44,28 @@ def _hints(guitar):
         yield dict(chart, frets=frets, fingers={int(s): int(f) for s, f in fingers.items()}, barre=barre)
 
 
-def _frames(guitar, targets):
+def _frames(guitar, targets, *, physical=False, movement=None):
     """状态边界也包括收音和横按变化。区间外的保持音仍占用弦和手指。"""
     starts = defaultdict(list)
     ends = defaultdict(list)
     changes = defaultdict(list)
+    if physical:
+        from guitar_capo import capo_at
+
+        capos = {s['start_tick'] for s in guitar.get('configuration', {}).get('capo_segments', ())}
+        for tick in capos:
+            changes[tick]
+    if movement is not None:
+        clock, movement_notes, rate = movement
+        margin = 12 / rate if rate else float('inf')
+        near = []
+        for a, z in sorted((clock.seconds(n['start_tick']) - margin, clock.seconds(n['end_tick']) + margin)
+                           for n in guitar['notes'] if n['id'] in movement_notes):
+            if near and a <= near[-1][1]:
+                near[-1][1] = max(near[-1][1], z)
+            else:
+                near.append([a, z])
+        near_starts = [a for a, _ in near]
     supplemental = (guitar.get('default_right_hand_plan') or {}).get('supplemental_fingers', {})
     for n in guitar['notes']:
         if n['id'] in supplemental:
@@ -81,8 +98,17 @@ def _frames(guitar, targets):
             else:
                 guides[table].remove(row)
         if not any(i in targets for i in active):
-            continue
+            if movement is None or not near:
+                continue
+            i = bisect_right(near_starts, clock.seconds(end)) - 1
+            if i < 0 or clock.seconds(tick) > near[i][1]:
+                continue
         notes = sorted(active.values(), key=itemgetter('string', 'id'))
+        if physical and capos:
+            capo = capo_at(guitar, tick)
+            notes = [dict(n, fret=n['fret'] + capo_at(guitar, n['start_tick']) - capo) for n in notes]
+            if any(n['fret'] < 0 for n in notes):
+                raise FingerAssignmentError(tick)
         if len({n['string'] for n in notes}) != len(notes):
             raise ValueError(f'同弦重复发声 {tick}')
         hints, bars = {}, {}
@@ -150,7 +176,42 @@ def _position(notes):
                 max(1, max((n['fret'] for n in notes), default=0)-3))
 
 
-def solve_continuous_fingerings(guitar, vocal_project, *, scopes=None):
+def follow_fret_contacts(previous, notes, digits, tick, second, capo, targets, rate, *,
+                         end_second=None, slide_starts=None, barres=()):
+    """Record each finger's fret and the end of its actual occupation frame."""
+    current = {digit: (fret, time, scoped) for digit, (fret, time, scoped) in previous
+               if rate * (second - time) < 12}
+    until = second if end_second is None else end_second
+    for n, digit in zip(notes, digits):
+        if not digit or end_second is None and n['start_tick'] != tick:
+            continue
+        fret = n['fret'] + capo
+        scoped = n['id'] in targets
+        old = current.get(digit)
+        if old and (scoped or old[2]) and fret != old[0]:
+            free = (slide_starts or {}).get(n['id'], old[1])
+            if abs(fret - old[0]) > rate * max(0., second - free) + 1.e-6:
+                return None
+        current[digit] = (fret, until, scoped or bool(old and old[1] == until and old[2]))
+    for digit, shape in barres:
+        fret = shape[0] + capo
+        if digit in current and current[digit][1] == until and current[digit][0] == fret:
+            continue
+        old = current.get(digit)
+        scoped = bool(targets and any(n['id'] in targets for n in notes))
+        if old and (scoped or old[2]) and abs(fret - old[0]) > rate * max(0., second-old[1]) + 1.e-6:
+            return None
+        current[digit] = (fret, until, scoped)
+    return tuple(sorted(current.items()))
+
+
+class FingerAssignmentError(ValueError):
+    def __init__(self, tick):
+        super().__init__(f'持续按弦、锁定指号或横按冲突，无法分配手指 {tick}')
+        self.tick = tick
+
+
+def solve_continuous_fingerings(guitar, vocal_project, *, scopes=None, legato=(), fret_rate=None, movement_notes=()):
     """动态规划保留每种在响指法的最低代价前驱，回溯并复验后才写入指号和横按。"""
     targets = _targets(guitar['notes'], scopes)
     editable = targets - _locked(guitar)
@@ -169,11 +230,22 @@ def solve_continuous_fingerings(guitar, vocal_project, *, scopes=None):
     outside = [b for b in guitar.get('finger_barres', ())
                if not b.get('derived') or not any(a < b['end_tick'] and z > b['start_tick'] for a, z in ranges)]
     view = dict(guitar, finger_barres=outside)
-    paths = [(0, {}, {}, None)]
+    by_id = {n['id']: n for n in guitar['notes']} if legato else {}
+    incoming = {t['to_note_id']: (by_id[t['from_note_id']], t['kind'], t.get('fallback_kind')) for t in legato
+                if t['from_note_id'] in by_id}
+    if fret_rate is not None:
+        from accompaniment_analysis import SongClock
+        from guitar_capo import capo_at
+
+        clock = SongClock(vocal_project)
+    paths = [(0, {}, {}, None, ())]
     explored = 0
-    for tick, end, notes, hints, bars, position in _frames(view, targets):
+    movement = (clock, movement_notes, fret_rate) if fret_rate is not None else None
+    for tick, end, notes, hints, bars, position in _frames(view, targets, physical=movement is not None, movement=movement):
         states = {}
-        for cost, held, previous, parent in paths:
+        if fret_rate is not None:
+            second, released, capo = clock.seconds(tick), clock.seconds(end), capo_at(guitar, tick)
+        for cost, held, previous, parent, contacts in paths:
             choices = []
             for n in notes:
                 key = n['id']
@@ -189,10 +261,34 @@ def solve_continuous_fingerings(guitar, vocal_project, *, scopes=None):
                 fingers = _occupancy(notes, digits, bars, infer=True)
                 if fingers is None:
                     continue
+                slides = {}
+                if movement is not None:
+                    for n, digit in zip(notes, digits):
+                        edge = incoming.get(n['id'])
+                        if edge and edge[1] == 'slide' and n['start_tick'] == tick:
+                            left = edge[0]
+                            old = held.get(left['id'])
+                            if old is not None and _legato_transition(left, n, 'slide', old, digit, previous, fingers):
+                                slides[n['id']] = clock.seconds(left['start_tick'])
+                updated = (follow_fret_contacts(contacts, notes, digits, tick, second, capo, movement_notes, fret_rate,
+                                                end_second=released, slide_starts=slides, barres=bars.items())
+                           if movement is not None else ())
+                if updated is None:
+                    continue
                 explored += 1
                 score = cost
                 for n, finger in zip(notes, digits):
-                    if not finger or n['id'] in held:
+                    if n['id'] in held:
+                        continue
+                    if n['id'] in incoming:
+                        left, kind, fallback = incoming[n['id']]
+                        digit = held.get(left['id'])
+                        if digit is not None:
+                            if _legato_transition(left, n, kind, digit, finger, previous, fingers):
+                                score -= 120
+                            elif fallback and _legato_transition(left, n, fallback, digit, finger, previous, fingers):
+                                score -= 110
+                    if not finger:
                         continue
                     if n['id'] in hints and hints[n['id']] != finger:
                         score += 100
@@ -204,17 +300,18 @@ def solve_continuous_fingerings(guitar, vocal_project, *, scopes=None):
                     if previous.get(finger) == (n['string'], n['fret']):
                         score -= 2
                 score += 3 * sum(len(v) == 3 and k not in bars for k, v in fingers.items())
-                if digits in states and states[digits][0] <= score:
+                key = (digits, updated) if fret_rate is not None else digits
+                if key in states and states[key][0] <= score:
                     continue
                 assigned = {n['id']: d for n, d in zip(notes, digits)}
                 inferred = [dict(start_tick=tick, end_tick=end, finger=k, fret=v[0], derived=True,
                                  low_string=v[1], high_string=v[2])
                             for k, v in fingers.items() if len(v) == 3 and k not in bars]
-                states[digits] = (score, assigned, fingers, (parent, assigned, inferred))
+                states[key] = (score, assigned, fingers, (parent, assigned, inferred), updated)
         if not states:
-            raise ValueError(f'持续按弦、锁定指号或横按冲突，无法分配手指 {tick}')
-        paths = list(states.values())
-    cost, _, _, link = min(paths, key=itemgetter(0))
+            raise FingerAssignmentError(tick)
+        paths = (sorted(states.values(), key=itemgetter(0))[:96] if fret_rate is not None else list(states.values()))
+    cost, _, _, link, _ = min(paths, key=itemgetter(0))
     assignment, barres = {}, []
     while link:
         link, digits, inferred = link
@@ -242,6 +339,21 @@ def _frets(state):
 
 def _covers(pos, string, fret):
     return pos == (string, fret) or (len(pos) == 3 and pos[0] == fret and pos[1] <= string <= pos[2])
+
+
+def _legato_transition(a, b, kind, first, second, previous, current):
+    """Prefer compatible fingers at the transition. The full timeline checks the reservations."""
+    f, g, string = a['fret'], b['fret'], a['string']
+    if kind == 'hammer_on':
+        return (first < second and second not in previous
+                and (first not in current or _covers(current[first], string, f)))
+    if kind == 'pull_off':
+        return (first > second and len(previous[first]) == 2
+                and (second not in previous or _covers(previous[second], string, g)))
+    return (kind == 'slide' and first == second and f and g and len(previous[first]) == len(current[second]) == 2
+            and all(not (digit < first and fret > min(f, g) or digit > first and fret < max(f, g))
+                    for digit, pos in previous.items() if digit != first
+                    for fret in (pos[1] if len(pos) == 2 else pos[0],)))
 
 
 def can_apply_technique(state_timeline, from_note, to_note, kind, *, clock, max_span=4):
@@ -335,8 +447,12 @@ def validate_finger_continuity(guitar, vocal_project, *, techniques=None, scopes
         pair = {t.get('from_note_id'), t.get('to_note_id')}
         if pair & targets:
             checked.update(pair)
+    from accompaniment_policy import uses_v312_plan
+
+    physical = uses_v312_plan(guitar.get('default_right_hand_policy_version',
+                                         guitar.get('default_right_hand_plan', {}).get('policy_version')))
     try:
-        for tick, end, active, _, bars, position in _frames(guitar, checked):
+        for tick, end, active, _, bars, position in _frames(guitar, checked, physical=physical):
             digits = tuple(n.get('finger', 0) for n in active)
             fingers = _occupancy(active, digits, bars)
             if fingers is None:

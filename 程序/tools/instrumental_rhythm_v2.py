@@ -657,13 +657,30 @@ def _refresh_guides(project):
     if guitar.get('pure_strum_sections'):
         from instrumental_pure_strum import sweep_diagrams
         guitar['fingering_diagrams'] = sweep_diagrams(guitar,charts)
+        # 字尾越过标注分段后，原演唱和弦图继续覆盖同一指型下的交界动作。
+        for event in guitar['default_pattern_actions']:
+            if not event.get('transition_section_id'):
+                continue
+            t = event['start_tick']
+            end = t+event['action_span_ticks']
+            diagram = next((d for d in guitar['fingering_diagrams'] if d.get('section')=='vocal'
+                            and d.get('chord_id')==event['chord_id'] and d['start_tick']<=t),None)
+            if diagram is None:
+                raise ValueError(f'交界扫弦缺少已核实指型 {t}')
+            diagram['end_tick'] = max(diagram['end_tick'],end)
 
 
 def _verify_final_attacks(project, arrangement):
     """Keep the source-confirmed timing and check both ends on the printed clock."""
-    import instrumental_pure_strum as pure_strum
+    import accompaniment_policy as policy
+    version = arrangement.get('pure_strum_policy_version', 1)
+    if policy.enabled(arrangement) and version != policy.pure_strum_policy_for(arrangement[policy.KEY]):
+        raise ValueError('器乐纯扫弦版本与伴奏策略不一致')
+    pure_strum = policy.pure_strum_module(version)
     guitar = project['arrangements']['guitar']
-    sections = [s for s in project['shared_analysis'].get('sections', []) if s['kind'] in KINDS]
+    timeline = (arrangement['replay']['evidence']['accompaniment_v38']['plan']['effective_sections']
+                if version==4 else project['shared_analysis'].get('sections', []))
+    sections = [s for s in timeline if s['kind'] in KINDS]
     rests = [(r['start_tick'], r['end_tick']) for r in arrangement['rest_intervals']]
     tails = [(r['start_tick'], r['end_tick']) for r in arrangement['ringout_intervals']]
     allowed = arrangement.get('allowed_onset_intervals')
@@ -708,6 +725,22 @@ def _verify_final_attacks(project, arrangement):
         if not any(e.get('kind') in ('strum','sweep') and set(e.get('note_ids', [])) == set(group['note_ids'])
                    for e in events[group['start_tick']]):
             raise ValueError(f"扫弦组 {group['start_tick']} 的音符未绑定在同一动作")
+    if version in (3,4):
+        from strum_effective_gate import derive,grip_boundaries
+        chords = [dict(e,start_tick=b['start_tick']+e['at']) for b in project['harmony_v2']['measures'] for e in b['events']]
+        boundaries = grip_boundaries(chords,guitar)
+        actual = derive(arrangement['original_gate'],[e for e in guitar['default_pattern_actions']
+                        if e['pattern_id']==pure_strum.PATTERN],SongClock(project['accepted_vocal_project']),
+                        arrangement['pure_strum_protected'],boundaries)
+        if any(arrangement[k]!=v for k,v in actual.items()):
+            raise ValueError('已确认的器乐扫弦与有效门控不符')
+    if version==4:
+        from accompaniment_plan_v38 import allowed
+        from guitar_pattern_performance import performance_notes
+        timeline = arrangement['effective_gate']['timeline_v38']
+        for n in performance_notes(guitar):
+            if not policy.locked(guitar,n) and not allowed(timeline,n['start_tick'],n.get('role')=='instrumental_melody' or n.get('verified_lead')):
+                raise ValueError(f"吉他实际起音越过共享门控 {n['id']}")
     pure_strum.verify(guitar,arrangement,by_id,events)
     verified_attack_durations(guitar)
 
@@ -715,8 +748,10 @@ def _verify_final_attacks(project, arrangement):
 def prepare_default_instrumentals(project, *, source_dir, repeat_plan=None, cache_dir=None,
                                   bound_evidence=None, position_profile=None, legacy_fingering=False,
                                   legacy_right_hand=False, offline_replay=False,
-                                  voice_policy_version="3.2", ymt3_policy="auto",
-                                  accompaniment_policy_version=None, frozen_performance=None):
+                                  voice_policy_version=None, ymt3_policy="auto",
+                                  accompaniment_policy_version=None, frozen_performance=None,
+                                  vocal_strum_evidence=None, strum_evidence=None, observation_replay=None,
+                                  reentry_sections=None, reproject_bars=False, bound_spacing=None):
     """Shared post-harmony entry for fresh generation and both default print modes."""
     from harmony_v2_guitar import apply
     from instrumental_arrangement_v2 import rebuild_instrumentals_v2, restore_derived_guitar_layers
@@ -728,7 +763,56 @@ def prepare_default_instrumentals(project, *, source_dir, repeat_plan=None, cach
     work = deepcopy(project)
     previous_evidence = work.get('instrumental_arrangement_v2', {}).get('replay', {}).get('evidence', {})
     prior = work['arrangements']['guitar'].get('instrumental_voice_replay')
-    if (accompaniment_policy_version == '3.3' and prior and previous_evidence
+    import accompaniment_policy as policy
+    source_evidence = bound_evidence or previous_evidence or (prior or {}).get('instrumental_evidence',{})
+    if policy.enabled(source_evidence):
+        if accompaniment_policy_version is None:
+            accompaniment_policy_version = source_evidence[policy.KEY]
+        elif source_evidence[policy.KEY] != accompaniment_policy_version:
+            raise ValueError('不能重新标记已绑定的伴奏策略')
+    elif (accompaniment_policy_version is None and voice_policy_version is None and not source_evidence
+          and not (legacy_right_hand or legacy_fingering or offline_replay) and policy.new_recording(work)):
+        accompaniment_policy_version = policy.CURRENT
+    if observation_replay is not None:
+        source_policy = observation_replay.get(policy.KEY)
+        if (source_evidence or not offline_replay or not policy.uses_precise_plan(accompaniment_policy_version)
+                or not policy.uses_shared_plan(source_policy)
+                or policy.uses_v312_plan(source_policy) and not policy.uses_v312_plan(accompaniment_policy_version)
+                or policy.uses_v311_plan(source_policy) and not policy.uses_v311_plan(accompaniment_policy_version)
+                or policy.uses_v310_plan(source_policy) and not policy.uses_v310_plan(accompaniment_policy_version)):
+            raise ValueError('离线重编需要与目标伴奏策略兼容的已绑定原始观测')
+    shared_plan = policy.uses_shared_plan(accompaniment_policy_version)
+    acoustic = (accompaniment_policy_version is not None
+                and policy.uses_vocal_strum(accompaniment_policy_version))
+    if accompaniment_policy_version is not None:
+        expected_voice = policy.voice_for(accompaniment_policy_version)
+        if voice_policy_version is not None and voice_policy_version != expected_voice:
+            raise ValueError('伴奏与声部版本不一致')
+        voice_policy_version = expected_voice
+    transcribed = policy.uses_transcribed_strum(accompaniment_policy_version)
+    collected = []
+    def observe(*args):
+        from accompaniment_observations_v38 import capture
+        collected.append(capture(*args))
+    if transcribed:
+        from strum_transcription_evidence import extract_evidence as extract_full, validate_evidence as validate_full
+        if prior:
+            bound_evidence = bound_evidence or prior.get('instrumental_evidence')
+            strum_evidence = strum_evidence or prior.get('strum_evidence')
+            vocal_strum_evidence = vocal_strum_evidence or prior.get('vocal_strum_evidence')
+        if not offline_replay and not prior and not bound_evidence and strum_evidence is None:
+            strum_evidence,vocal_strum_evidence = extract_full(
+                work['shared_analysis'],source_dir=source_dir,cache_dir=cache_dir,
+                **(dict(observe=observe) if shared_plan else {}))
+        validate_full(strum_evidence,work['shared_analysis'],vocal_strum_evidence,bound_evidence)
+    elif strum_evidence is not None:
+        raise ValueError('旧版伴奏不能绑定逐声扫弦证据')
+    if acoustic and (legacy_right_hand or legacy_fingering or ymt3_policy=='off'
+                     or offline_replay and bound_evidence is None and observation_replay is None):
+        raise ValueError(f'伴奏 {accompaniment_policy_version} 需要完整的四视图和右手重放材料')
+    if not acoustic and vocal_strum_evidence is not None:
+        raise ValueError('伴奏策略不支持演唱扫弦证据')
+    if (not offline_replay and accompaniment_policy_version == '3.3' and prior and previous_evidence
             and 'accompaniment_policy_version' not in previous_evidence
             and (bound_evidence is None or bound_evidence == previous_evidence)):
         from instrumental_finalization_v2 import replay_final_project
@@ -743,7 +827,7 @@ def prepare_default_instrumentals(project, *, source_dir, repeat_plan=None, cach
         project.clear()
         project.update(work)
         return
-    if (accompaniment_policy_version and previous_evidence and bound_evidence == previous_evidence
+    if (not offline_replay and accompaniment_policy_version == '3.3' and previous_evidence and bound_evidence == previous_evidence
             and not frozen_performance):
         from accompaniment_policy import freeze
         frozen_performance = freeze(work['arrangements']['guitar'])
@@ -752,11 +836,56 @@ def prepare_default_instrumentals(project, *, source_dir, repeat_plan=None, cach
     plan = dict(repeat_plan or {})
     plan.setdefault('instrumental_source_timeline', native)
     plan['recover_instrumental_prefix'] = True
+    if shared_plan:
+        from accompaniment_plan_v38 import prepare
+        reviewed = None
+        saved_evidence = bound_evidence or observation_replay
+        if saved_evidence is not None:
+            packet = saved_evidence.get('accompaniment_v38',{})
+            if packet.get('plan',{}).get('clock_digest')==saved_evidence['clock_digest']:
+                from harmony_v2_guitar import _digest
+                if not prior and not previous_evidence and packet.get('listening_seed'):
+                    reviewed = packet['listening_seed']
+                    work.update(deepcopy(reviewed))
+                elif _digest(work['accepted_vocal_project']['timing'])==saved_evidence['clock_digest']:
+                    reviewed = packet.get('listening_seed')
+        elif work['accepted_vocal_project'].get('inputs',{}).get('mix_audio_sha256'):
+            from listening_meter_projection import project_score
+            from listening_score_decisions import apply_decisions
+            projected = project_score(work)
+            if apply_decisions(work) or projected:
+                reviewed = deepcopy({k:work[k] for k in ('accepted_vocal_project','shared_analysis','arrangements')})
+        prepare(work,strum_evidence,collected,bound_evidence,source_dir,reviewed,
+                protocol=policy.performance_protocol_for(accompaniment_policy_version),
+                source_snapshot=observation_replay['accompaniment_v38'] if observation_replay else None,
+                reproject_bars=reproject_bars)
+        # 以下步骤在私有分段视图中确定和声图、右手窗口、器乐证据和技巧。
+        # 定稿前恢复原分析，重放时从签入快照的实测材料重算这个视图。
+        nominal = work['shared_analysis']
+        effective = work['accompaniment_v38']['plan']['effective_sections']
+        work['shared_analysis'] = dict(nominal,sections=effective)
     apply(work, repeat_plan=plan)
+    if acoustic:
+        from vocal_guitar_strum_evidence import extract_evidence, validate_evidence
+        if not offline_replay and vocal_strum_evidence is None and prior:
+            vocal_strum_evidence = prior.get('vocal_strum_evidence')
+        if vocal_strum_evidence is None and not offline_replay and not (prior or bound_evidence):
+            vocal_strum_evidence = extract_evidence(work['shared_analysis'],source_dir=source_dir,cache_dir=cache_dir)
+        validate_evidence(vocal_strum_evidence,work['shared_analysis'],bound_evidence)
     if not legacy_right_hand:
         from default_guitar_realization import apply_default_right_hand
-        apply_default_right_hand(work)
-    if offline_replay and bound_evidence is None:
+        right = policy.right_hand_for(accompaniment_policy_version) if accompaniment_policy_version is not None else 'v2.0'
+        if bound_spacing is not None:
+            work['_bound_picking_spacing'] = bound_spacing[0]
+        apply_default_right_hand(work,policy_version=right,vocal_strum_evidence=vocal_strum_evidence,
+                                 strum_evidence=strum_evidence)
+    right_plan = work['arrangements']['guitar'].get('default_right_hand_plan',{})
+    fresh_route = transcribed or (policy.uses_continuity(accompaniment_policy_version)
+                   and right_plan.get('continuity_evidence',{}).get('qualified'))
+    if fresh_route:
+        # 旧的共用小节可能横跨刚保留的拨弦。先按实际演奏编配，整曲定稿后再选反复。
+        plan.pop('blocks',None)
+    if offline_replay and bound_evidence is None and observation_replay is None:
         # The original preparation had no instrumental evidence. Do not let
         # subsequently installed recordings or caches change its fallback.
         report = dict(status='no_bound_evidence')
@@ -767,19 +896,45 @@ def prepare_default_instrumentals(project, *, source_dir, repeat_plan=None, cach
                                          frozen_performance=frozen_performance, repeat_plan=plan,
                                          bound_evidence=bound_evidence, position_profile=position_profile,
                                          _restored=True, _previous=previous, legacy_fingering=legacy_fingering,
-                                         legacy_right_hand=legacy_right_hand)
+                                         legacy_right_hand=legacy_right_hand,strum_evidence=strum_evidence,
+                                         observation_replay=observation_replay,reentry_sections=reentry_sections)
+    if acoustic:
+        if report['status'] != 'rebuilt':
+            raise ValueError(f'伴奏 {accompaniment_policy_version} 缺少绑定的器乐报告')
+        validate_evidence(vocal_strum_evidence,work['shared_analysis'],report['replay']['evidence'])
     if previous and report['status'] != 'rebuilt':
         return
+    if shared_plan:
+        work.pop('accompaniment_v38')
+    work.pop('_bound_picking_spacing', None)
     stabilize_instrumental_rhythm_v2(work)
     guitar = work['arrangements']['guitar']
     if not legacy_right_hand:
         from default_guitar_realization import solve_default_fingers
         from guitar_finger_continuity import validate_finger_continuity
-        from instrumental_techniques import VERSION as technique_version, plan_instrumental_techniques
+        from instrumental_techniques import (VERSION as technique_version, VERSION_V2,
+                                             plan_instrumental_techniques, plan_instrumental_techniques_v2)
         voice = work['accepted_vocal_project']
         solve_default_fingers(guitar, voice)
         evidence = report.get('replay', {}).get('evidence', {})
-        if 'technique_policy_version' in evidence or (not evidence and bound_evidence is None):
+        if policy.uses_v311_plan(accompaniment_policy_version):
+            from default_guitar_song_plan_v27 import fit_final_spacing, replay_final_spacing
+
+            if evidence.get('technique_policy_version') != VERSION_V2:
+                raise ValueError(f'协议 {policy.performance_protocol_for(accompaniment_policy_version)} 缺少技巧策略 2 的绑定')
+            guitar['default_right_hand_plan']['technique_policy_version'] = VERSION_V2
+            plan_instrumental_techniques_v2(work)
+            if bound_spacing is None:
+                fit_final_spacing(work, evidence['accompaniment_v38'])
+            else:
+                replay_final_spacing(work, evidence['accompaniment_v38'], *bound_spacing)
+            if policy.uses_v312_plan(accompaniment_policy_version):
+                from default_guitar_song_plan_v28 import verify_comfort
+
+                while solve_default_fingers(guitar, voice):
+                    plan_instrumental_techniques_v2(work)
+                verify_comfort(guitar, SongClock(voice))
+        elif 'technique_policy_version' in evidence or (not evidence and bound_evidence is None):
             guitar['default_right_hand_plan']['technique_policy_version'] = technique_version
             if 'frozen_performance' in evidence:
                 guitar['instrumental_techniques'] = deepcopy(evidence['frozen_performance']['techniques'])
@@ -790,11 +945,29 @@ def prepare_default_instrumentals(project, *, source_dir, repeat_plan=None, cach
             raise ValueError(str(check['errors'][:4]))
     if any(k in guitar for k in ('default_pattern_actions', 'instrumental_techniques', 'default_right_hand_plan')):
         validate_effective_bindings(guitar)
+    if shared_plan:
+        work['shared_analysis'] = nominal
+    if policy.uses_v312_plan(accompaniment_policy_version):
+        from guitar_harmony_coverage import bind_coverage
+
+        bind_coverage(work)
     work['harmony_v2']['source_digest'] = source_digest(work)
     if not legacy_right_hand and SOURCE in work:
         work[SOURCE]['source_digest'] = work['harmony_v2']['source_digest']
+    if fresh_route:
+        from guitar_performing_score import build
+        from guitar_variable_repeat import build_repeat_plan, validate_repeat_plan
+        form = build(work)
+        if form:
+            work['guitar_performance_edition'] = form
+        if 'notation' in work['accepted_vocal_project']:
+            route = build_repeat_plan(work)
+            result = validate_repeat_plan(route,work)
+            if not result['valid']:
+                raise ValueError('跨界拆分后反复路线校验失败 '+str(result['errors'][:3]))
     project.clear()
     project.update(work)
+    return (strum_evidence,vocal_strum_evidence) if transcribed else vocal_strum_evidence
 
 
 def stabilize_instrumental_rhythm_v2(project) -> dict:
@@ -817,8 +990,9 @@ def stabilize_instrumental_rhythm_v2(project) -> dict:
                 and old.get('arrangement_digest') == binding):
             return old
         _verify_final_attacks(project, final)
-        report = dict(version=VERSION, sections=[dict(s) for s in project['shared_analysis']['sections']
-                                                if s['kind'] in KINDS], changes={},
+        sections = (final['replay']['evidence']['accompaniment_v38']['plan']['effective_sections']
+                    if final.get('pure_strum_policy_version')==4 else project['shared_analysis']['sections'])
+        report = dict(version=VERSION, sections=[dict(s) for s in sections if s['kind'] in KINDS], changes={},
                       source_digest=digest, arrangement_digest=binding,
                       gate_digest=final['gate_digest'])
         project[SOURCE] = report

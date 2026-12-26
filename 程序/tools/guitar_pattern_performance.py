@@ -1,6 +1,6 @@
 """4/4可选右手与实时谱面试听：单次扫弦的受约束逐弦发声投影。"""
 # 4/4可选右手与实时谱面试听：新增谱面保留同一拍位，MIDI和试听共用方向展开；旧音符原样通过。
-from guitar_performance_actions import effective_actions, technique_endpoint_note_ids
+from guitar_performance_actions import effective_actions, effective_techniques, technique_endpoint_note_ids
 
 
 def notation_notes(arrangement):
@@ -74,7 +74,9 @@ def action_signature(arrangement, start, end):
 
 
 def _xml_measure_view(guitar, bar_ticks):
-    """local_view 平移手选动作和音符，保留全曲起音表及默认动作。统一到本小节坐标。"""
+    """新视图已使用小节坐标。仅旧视图需要用同一音符或动作的两份时间还原原点。"""
+    if guitar.get('_local_pattern_actions'):
+        return guitar
     manual = guitar.get('selected_pattern_actions', ())
     defaults = guitar.get('default_pattern_actions', ())
     if not (manual or defaults):
@@ -89,10 +91,13 @@ def _xml_measure_view(guitar, bar_ticks):
         linked = {e['id']: e['start_tick'] for e in attacks if 'id' in e}
         origin = next((linked[e['id']]-e['start_tick'] for e in manual if e['id'] in linked), None)
     if origin is None:
-        # Both the diagrams and the notation regions are shifted, unlike readable_harmony.
-        chords = {c['id']: c['start_tick'] for c in guitar.get('readable_harmony', ()) if 'id' in c}
-        origin = next((chords[d['chord_id']]-d['start_tick'] for d in guitar.get('fingering_diagrams', ())
-                       if d.get('chord_id') in chords), 0)
+        # 指型图可能经过休止裁剪，不能与和弦起点作差。无锚点的旧局部视图
+        # 只保留已平移的手选动作。独立单小节工程仍按本地起点校验动作引用。
+        if (any(e['start_tick'] >= bar_ticks for e in defaults)
+                or any(row['start_tick'] < 0 for rows in (manual, guitar.get('fingering_diagrams', ()),
+                                                          guitar.get('notation_regions', ())) for row in rows)):
+            defaults = ()
+        origin = 0
     return dict(guitar, selected_pattern_actions=[e for e in manual if 0 <= e['start_tick'] < bar_ticks],
                 default_pattern_actions=[dict(e, start_tick=e['start_tick']-origin)
                                          for e in defaults if origin <= e['start_tick'] < origin+bar_ticks])
@@ -125,6 +130,81 @@ def add_xml_actions(root, arrangement, bar_ticks):
                     if notation is None:
                         notation = ET.SubElement(note, 'notations')
                     ET.SubElement(notation, 'arpeggiate', direction='up' if event['direction'] == 'down' else 'down')
+
+
+_TECHNIQUE_XML = {'hammer_on': ('technical/hammer-on', 'H'), 'pull_off': ('technical/pull-off', 'P'),
+                  'slide': ('slide', None)}
+
+
+def _xml_technique_endpoints(root, arrangement, fragment_map=None):
+    from collections import defaultdict
+    from accompaniment_export import xml_fragment_source
+
+    techniques = effective_techniques(arrangement)
+    if not techniques:
+        return []
+    ids = {t[key] for t in techniques for key in ('from_note_id', 'to_note_id')}
+    fragments = defaultdict(list)
+    for measure in root.findall('part/measure'):
+        for node in measure.findall('note'):
+            name = node.get('id', '')
+            ident = fragment_map.get(name) if fragment_map is not None else xml_fragment_source(name, measure)
+            if ident in ids:
+                fragments[ident].append(node)
+    endpoints = []
+    for t in techniques:
+        a, b = fragments[t['from_note_id']], fragments[t['to_note_id']]
+        if not a or not b:
+            raise ValueError(f'MusicXML 缺少技巧切分音符 {t["id"]}')
+        path, label = _TECHNIQUE_XML[t['kind']]
+        number = str(t['string'])
+        endpoints.extend(((a[-1], path, 'start', number, label), (b[0], path, 'stop', number, None)))
+    return endpoints
+
+
+def add_xml_techniques(root, arrangement, fragment_map):
+    from xml.etree.ElementTree import SubElement
+
+    endpoints = _xml_technique_endpoints(root, arrangement, fragment_map)
+    for node, path, direction, number, label in sorted(endpoints, key=lambda row: row[2] != 'stop'):
+        notation = node.find('notations')
+        parent = notation.find('technical') if path.startswith('technical/') else notation
+        SubElement(parent, path.rsplit('/', 1)[-1], type=direction, number=number).text = label
+        SubElement(notation, 'slur', type=direction, number=number)
+
+
+def validate_xml_techniques(root, arrangement):
+    from collections import Counter
+    from accompaniment_export import _musicxml_fragments
+
+    techniques = effective_techniques(arrangement)
+    if techniques:
+        fragments, errors, _, _, _ = _musicxml_fragments(root)
+        notes = {n['id']: n for n in arrangement['notes']}
+        for t in techniques:
+            left = sorted(fragments[t['from_note_id']], key=lambda r: r['start_tick'])
+            right = sorted(fragments[t['to_note_id']], key=lambda r: r['start_tick'])
+            for chain, note in ((left, notes[t['from_note_id']]), (right, notes[t['to_note_id']])):
+                if (not chain or chain[0]['start_tick'] != note['start_tick'] or chain[-1]['end_tick'] != note['end_tick']
+                        or any((r['string'], r['fret'], r['pitch_midi']) !=
+                               (str(note['string']), str(note['fret']), note['pitch_midi']) for r in chain)
+                        or any(a['end_tick'] != b['start_tick'] for a, b in zip(chain, chain[1:]))):
+                    return dict(valid=False, techniques=len(techniques))
+            if left[-1]['end_tick'] != right[0]['start_tick'] or errors:
+                return dict(valid=False, techniques=len(techniques))
+    expected = Counter()
+    try:
+        endpoints = _xml_technique_endpoints(root, arrangement)
+    except ValueError:
+        return dict(valid=False, techniques=len(techniques))
+    for node, path, direction, number, label in endpoints:
+        expected[node.get('id'), path, direction, number, label] += 1
+        expected[node.get('id'), 'slur', direction, number, None] += 1
+    observed = Counter((node.get('id'), path, mark.get('type'), mark.get('number'), mark.text)
+                       for node in root.findall('part/measure/note')
+                       for path in ('slur', *(p for p, _ in _TECHNIQUE_XML.values()))
+                       for mark in node.findall('notations/'+path))
+    return {'valid': observed == expected, 'techniques': sum(expected.values()) // 4}
 
 
 def rhythm_events(arrangement, start, end, attacks, meter=(4, 4), pickup=False, explicit=None):
@@ -163,6 +243,11 @@ def strum_sustain_spans(arrangement, start, end):
         kind=event['kind'];tick=event['start_tick'];finish=tick+event['action_span_ticks']
         if kind in ('strum','pluck','pinch','stop'):
             previous=event if kind=='strum' else None
+            if kind=='strum' and event.get('realization_kind')=='transcribed_strum' and event['action_span_ticks']<480:
+                beat = event.get('beat_ticks',480)
+                boundary = tick+beat-(tick-event.get('beat_origin_tick',0))%beat
+                if boundary<finish:
+                    spans.append(dict(action_id=event['id'],start_tick=boundary,end_tick=finish,reason='syncopation'))
             if kind=='strum' and event['action_span_ticks']>480:
                 release=max((notes[i]['end_tick'] for i in event['note_ids']),default=tick)
                 if min(finish,release)>tick+480:

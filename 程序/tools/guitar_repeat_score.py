@@ -393,7 +393,11 @@ def write_repeat_html(folder, vocal, arrangement, plan, rows, full_html, source_
 # 重复乐句折叠与多遍挂词：修改独立验证入口，旧签名保留；提供真实共享区段以重判器乐隐藏。
 # def validate_repeat_rows(plan, rows, vocal, arrangement):
 def validate_repeat_rows(plan, rows, vocal, arrangement, storage_shared):
-    source = reference_vocal(vocal, arrangement); events = {e['id']: e for e in source['events']}
+    source = reference_vocal(vocal, arrangement)
+    if 'vocal_cleanup_v38' in vocal:
+        from vocal_cleanup_v38 import verify_music
+        verify_music(vocal,source)
+    events = {e['id']: e for e in source['events']}
     # 重复乐句折叠与多遍挂词：修改验证集合，旧音符身份检查保留；增加可见歌词与实际TAB实音。
     # blocks = {b['id']: b for b in plan['blocks']}; errors = []; actual = set(); aligned = 0; max_error = 0.; identities = set()
     blocks = {b['id']: b for b in plan['blocks']}; errors = []; actual = set(); aligned = 0; max_error = 0.; identities = set()

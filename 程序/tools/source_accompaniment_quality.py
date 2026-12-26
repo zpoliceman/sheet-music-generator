@@ -4,6 +4,7 @@ from copy import deepcopy
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from scipy.signal import find_peaks
+from accompaniment_policy import uses_shared_plan, uses_transcribed_strum
 
 POLICY = {'version': 1, 'local_onset_window_seconds': 8., 'minimum_attack_spacing_seconds': .12,
           'minimum_relative_rms': .007, 'local_flux_percentile': 62,
@@ -179,6 +180,18 @@ def validate_source_coverage(shared, vocal, arrangements):
             count = sum(n['start_tick'] < texture['end_tick'] and n['end_tick'] > texture['start_tick']
                         for n in arrangement['notes'])
             row['instruments'][name] = count
+            plan = arrangement.get('default_right_hand_plan',{})
+            if (not count and name=='guitar' and uses_transcribed_strum(plan.get('policy_version'))
+                    and any(b.get('confirmed_stop') is True and b.get('realization_kind')=='transcribed_strum'
+                            and b['start_tick']==texture['start_tick'] and b['end_tick']==texture['end_tick']
+                            for b in plan['bar_assignments'])):
+                continue
+            if not count and uses_shared_plan(plan.get('policy_version')):
+                windows = arrangement.get('instrumental_voice_replay',{}).get(
+                    'instrumental_evidence',{}).get('gate',{}).get('timeline_v38',())
+                if windows and not any(w['state'] in ('active','lead_only') and w['start_tick']<texture['end_tick']
+                                       and texture['start_tick']<w['end_tick'] for w in windows):
+                    continue
             if not count:
                 errors.append('source_active_but_arrangement_empty:' + name + ':' + str(texture['measure']))
         checked.append(row)

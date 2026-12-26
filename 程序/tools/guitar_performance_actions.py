@@ -202,8 +202,37 @@ def validate_effective_bindings(guitar):
     identities = [t['id'] for t in techniques if 'id' in t]
     if len(identities) != len(set(identities)):
         raise ValueError('技巧编号重复')
-    if len(effective_techniques(guitar)) != len(techniques):
+    effective = effective_techniques(guitar)
+    if len(effective) != len(techniques):
         raise ValueError('击勾滑弦端点缺失、弦品或指号不符、两音没有无缝相接')
+    # Historical melody events were stored as onset groups even for notes sounded by the left hand.
+    from accompaniment_policy import uses_v311_plan, uses_v312_plan
+
+    policy = guitar.get('default_right_hand_policy_version')
+    legacy = policy is not None and not uses_v311_plan(policy)
+    attack_links = {i for e in attacks for i in e['note_ids']
+                    if not (legacy and e.get('onset_origin') == 'instrumental_arrangement_v2')}
+    targets = set()
+    for technique in effective:
+        if technique.get('right_hand_reattack'):
+            continue
+        ident = technique['to_note_id']
+        if ident in targets:
+            raise ValueError(f'左手连音目标有多个来源 {ident}')
+        if (ident in default_links or ident in manual_links or ident in attack_links
+                or any(k in notes[ident] for k in ('default_action_id', 'selection_action_id'))):
+            raise ValueError(f'左手连音目标同时绑定了右手动作 {ident}')
+        targets.add(ident)
+    if uses_v311_plan(policy):
+        sources = {n['id'] for n in notes.values() if 'source_picking_ref' in n or 'source_recovery_ref' in n}
+        if sources - (targets | (default_links.keys() & attack_links)):
+            raise ValueError('协议 8 发声音符缺少拨弦或左手技巧')
+    if uses_v312_plan(policy):
+        from default_guitar_song_plan_v28 import is_piano_adaptation
+
+        adapted = {n['id'] for n in notes.values() if is_piano_adaptation(n)}
+        if adapted & (sources | targets) or adapted - (default_links.keys() & attack_links):
+            raise ValueError('协议 9 钢琴移植音缺少独立的吉他拨弦绑定')
     return dict(valid=True, actions=len(events), attacks=len(attacks), techniques=len(techniques))
 
 

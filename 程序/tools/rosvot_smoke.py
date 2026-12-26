@@ -74,6 +74,73 @@ def package_versions():
     return {name: importlib.metadata.version(name) for name in names}
 
 
+def _owns(segment, event):
+    a, b = event["start_seconds"], event["end_seconds"]
+    return b > a and segment["core_start_seconds"] <= (a + b) / 2 < segment["core_end_seconds"]
+
+
+def _choose_crossing(left, right, a, b, low, high):
+    """只比较相邻已保留事件之间的预测，防止上下文截断或延长影响一致性。"""
+    if a.get("pitch_midi") and b.get("pitch_midi") and a["pitch_midi"] != b["pitch_midi"]:
+        return None
+    start = max(low, a["start_seconds"], b["start_seconds"])
+    end = min(high, a["end_seconds"], b["end_seconds"])
+    longest = max(min(high, e["end_seconds"]) - max(low, e["start_seconds"]) for e in (a, b))
+    if end - start < .5 * longest:
+        return None
+    # 使用实际预测中的一份，优先实音，其次选择离本窗核心中心较近的预测。
+    def rank(segment, event):
+        center = (segment["core_start_seconds"] + segment["core_end_seconds"]) / 2
+        return (event.get("is_rest", event.get("pitch_midi") == 0),
+                abs((event["start_seconds"] + event["end_seconds"]) / 2 - center))
+    event = a if rank(left, a) <= rank(right, b) else b
+    return dict(event, start_seconds=max(low, event["start_seconds"]), end_seconds=min(high, event["end_seconds"]))
+
+
+def stitch_segments(segments, field="raw_notes", *, version=2):
+    """按原声秒数拼接单声部音符或词段。版本 1 只按中点归属，供旧缓存复算。"""
+    if field not in ("raw_notes", "raw_word_segments") or version not in (1, 2):
+        raise ValueError("未知分块事件或拼接版本")
+    result = []
+    for index, right in enumerate(segments):
+        current = [e.copy() for e in right[field] if _owns(right, e)]
+        if index and version == 2:
+            left = segments[index - 1]
+            seam = left["core_end_seconds"]
+            if seam != right["core_start_seconds"]:
+                raise ValueError("相邻分块的核心区间不连续")
+            prev_end = result[-1]["end_seconds"] if result else -math.inf
+            next_start = current[0]["start_seconds"] if current else math.inf
+            if prev_end < seam < next_start:
+                # 两个中点同时落到对侧，且接缝仍未覆盖。单侧猜测不能填补真实休止。
+                a, b = (next((e for e in segment[field] if e["start_seconds"] < seam < e["end_seconds"]
+                              and not _owns(segment, e)), None) for segment in (left, right))
+                event = _choose_crossing(left, right, a, b, prev_end, next_start) if a and b else None
+                if event:
+                    result.append(event)
+            elif prev_end > next_start:
+                # 块内预测已经单调，只处理两块交界的末、首两项。
+                a, b = result[-1], current[0]
+                event = None
+                if next_start < seam < prev_end:
+                    low = result[-2]["end_seconds"] if len(result) > 1 else -math.inf
+                    high = current[1]["start_seconds"] if len(current) > 1 else math.inf
+                    event = _choose_crossing(left, right, a, b, low, high)
+                if event:
+                    result.pop()
+                    current[0] = event
+                else:
+                    # 两个不同事件都跨缝时在缝上分开，仅一侧跨缝时保留另一侧原边界。
+                    boundary = min(prev_end, max(next_start, seam))
+                    a["end_seconds"] = b["start_seconds"] = boundary
+        result.extend(current)
+    if version == 1:
+        result.sort(key=lambda e: (e["start_seconds"], e["end_seconds"]) if field == "raw_notes" else e["start_seconds"])
+    elif any(a["end_seconds"] > b["start_seconds"] for a, b in zip(result, result[1:])):
+        raise ValueError("分块原始事件重叠或逆序")
+    return result
+
+
 # 兼容性与样曲验证：新增阶段同步计时，模型下载从独立来源记录读取，不计入推理。
 def infer(args, deps):
     np, torch, sf = deps["np"], deps["torch"], deps["sf"]
@@ -155,7 +222,8 @@ def infer(args, deps):
     duration = len(audio) / sr
     core_samples = max(hop, int(args.segment_seconds * sr) // hop * hop)
     context_samples = int(args.context_seconds * sr) // hop * hop
-    notes, words, frames, segments = [], [], [], []
+    frames, segments = [], []
+    midpoint_count = 0
     raw_arrays = {}
 
     # 兼容性与样曲验证：新增分段上下文及所有原始片段输出；接缝结果仍需人工核验。
@@ -215,8 +283,6 @@ def infer(args, deps):
                      "start_seconds": start_s, "end_seconds": end_s,
                      "note2words": None, "lyrics": None}
             segment_notes.append(event)
-            if end_s > start_s and owner_start <= (start_s + end_s) / 2 < owner_end:
-                notes.append(event.copy())
         word_intervals = deps["boundary2Interval"](word_bd)
         segment_words = []
         for local_index, interval in enumerate(word_intervals):
@@ -225,8 +291,6 @@ def infer(args, deps):
             event = {"segment": index, "local_index": local_index,
                      "start_seconds": start_s, "end_seconds": end_s, "text": None}
             segment_words.append(event)
-            if end_s > start_s and owner_start <= (start_s + end_s) / 2 < owner_end:
-                words.append(event.copy())
         for frame_index, frequency in enumerate(original_f0):
             frame_time = absolute_start + frame_index * step
             if owner_start <= frame_time < owner_end:
@@ -243,12 +307,13 @@ def infer(args, deps):
                          "core_start_seconds": owner_start, "core_end_seconds": owner_end,
                          "frames": real_frames, "raw_notes": segment_notes,
                          "raw_word_segments": segment_words})
+        midpoint_count += sum(_owns(segments[-1], e) for e in segment_notes)
         print(json.dumps({"segment": index, "core_end_seconds": owner_end,
-                          "notes_so_far": len(notes)}, ensure_ascii=False), flush=True)
+                          "notes_so_far": midpoint_count}, ensure_ascii=False), flush=True)
 
     # 兼容性与样曲验证：新增统一 JSON、可复核 NPZ 与试听 MIDI；不宣称已有歌词对齐或量化乐谱。
-    notes.sort(key=lambda x: (x["start_seconds"], x["end_seconds"]))
-    words.sort(key=lambda x: x["start_seconds"])
+    notes = stitch_segments(segments)
+    words = stitch_segments(segments, "raw_word_segments")
     frames.sort(key=lambda x: x["time_seconds"])
     midi = deps["pretty_midi"].PrettyMIDI()
     voice = deps["pretty_midi"].Instrument(program=0, name="ROSVOT vocal draft")
@@ -279,7 +344,10 @@ def infer(args, deps):
               "peak_gpu_reserved_bytes": torch.cuda.max_memory_reserved(device) if device.type == "cuda" else None,
               "alignment": {"lyrics_available": False, "word_boundary_source": "RWBD prediction only",
                             "note2words": None, "status": "not_aligned_to_lyrics"},
-              "stitching": "Keep segment events whose midpoint lies in its core; original segment events are retained. Seam quality is unverified.",
+              "stitching_version": 2,
+              "stitching": "Midpoint ownership for notes and words. At adjacent seams, recover jointly missed or "
+                           "deduplicate jointly owned crossings with reciprocal half-duration support. Clip seam "
+                           "overlaps to neighbors; preserve original segment events.",
               "notes": notes, "predicted_word_segments": words, "pitch_frames": frames, "segments": segments}
     result["timings"]["pipeline_before_json_export_seconds"] = time.perf_counter() - started
     write_json(output / "analysis.json", result)

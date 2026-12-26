@@ -294,6 +294,8 @@ def validate_expression_rhythm(shared,guitar,validator):
 
 # 器乐背景休止与旋律突出：新增仅在谱面／参考MIDI消除复核背景段无歌词候选，认可人声与原唱音频不改。
 def reference_vocal(vocal,guitar):
+    if 'vocal_cleanup_v38' in vocal:
+        return vocal
     info=guitar.get('instrumental_expression')
     if not info or not info['settings']['suppress_unlyric_reference_notes']:return vocal
     ranges=rest_ticks(vocal,info['settings'])

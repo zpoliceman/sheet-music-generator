@@ -517,7 +517,81 @@ def _backing_activity(curves, observed, states, harmony, clock, drum_isolation=N
     return [(a,b,k) for a,b,k in revised if a<b], spans, sorted(attacks)
 
 
+def lead_window(allowed, note, seconds):
+    """A dedicated opening belongs to one measured attack. The ordinary grid is unchanged."""
+    from accompaniment_policy import verified_motif
+    sid = note['section_id']
+    if verified_motif(note):
+        key = note.get('polyphonic_event_id', note.get('event_id'))
+        for row in allowed:
+            if (row.get('motif_id') == note['motif_id'] and row['section_id'] == sid
+                    and row.get('event_id') == key and row['source_start_seconds'] == seconds):
+                return row
+    return next((r for r in allowed if not r.get('motif_id') and r.get('section_id', sid) == sid
+                 and r['start_seconds'] <= seconds < r['end_seconds']), None)
+
+
 def _reopen_verified_leads(initial, vocal, verified):
+    from accompaniment_policy import verified_motif
+    if not verified:
+        return _reopen_regular(initial, vocal, verified)
+    regular, motifs = [], []
+    for row in verified:
+        if not isinstance(row, dict) or not row.get('motif_id'):
+            regular.append(row)
+        elif verified_motif(row):
+            motifs.append(row)
+    result = _reopen_regular(initial, vocal, regular)
+    if not motifs:
+        return result
+    clock = SongClock(vocal)
+    bars = vocal['timing'].get('measure_timeline', ())
+    result.setdefault('texture_onset_intervals', deepcopy(initial['allowed_onset_intervals']))
+    for note in motifs:
+        sid, sec = note['section_id'], note['start_seconds']
+        spans = [r for k in ('allowed_onset_intervals', 'ringout_intervals') for r in initial[k]
+                 if r['section_id'] == sid]
+        if not spans or not any(r['start_seconds'] - .004 <= sec <= r['end_seconds'] + .004 for r in spans):
+            continue
+        # Find the nearest real beat subdivision before clipping to the onset window.
+        # Never move back a sixteenth to make a note fit in a fading tail.
+        bounds = dict(start_tick=0, end_tick=clock.total_ticks)
+        t = nearest_onset_slot(clock, sec, bars, bounds)
+        if (t is None or abs(clock.tick(sec) - t) > GRID / 2 + 1.e-6
+                or any(r['start_tick'] < t + GRID and t < r['end_tick'] for r in initial.get('rest_intervals', ()))):
+            continue
+        slot = next((r for r in spans if r['start_tick'] <= t < r['end_tick']), None)
+        if slot is None:
+            slot = next((r for r in spans if min(abs(clock.seconds(t) - r[k])
+                         for k in ('start_seconds','end_seconds')) <= .004 + 1.e-9), None)
+            if slot is None:
+                continue
+        current = lead_window(result['allowed_onset_intervals'], note, sec)
+        if current and current['start_tick'] <= t < current['end_tick']:
+            continue
+        # Only this attack may use the slot. No new accompaniment interval is created.
+        opening = dict(slot, start_tick=t, end_tick=t+1, start_seconds=min(clock.seconds(t),sec),
+                       end_seconds=max(clock.seconds(t+1), sec+1.e-6), source_start_seconds=sec,
+                       motif_id=note['motif_id'], event_id=note.get('event_id'))
+        tails = []
+        for r in result['ringout_intervals']:
+            if r['section_id'] != sid or not r['start_tick'] <= t < r['end_tick']:
+                tails.append(r)
+                continue
+            if r['start_tick'] < t:
+                tails.append(dict(r,end_tick=t,end_seconds=clock.seconds(t)))
+            if t+1 < r['end_tick']:
+                tails.append(dict(r,start_tick=t+1,start_seconds=clock.seconds(t+1)))
+        result['ringout_intervals'] = tails
+        result.setdefault('lead_opened_intervals', []).append(opening)
+        result['allowed_onset_intervals'].append(opening)
+    result['allowed_onset_intervals'].sort(key=lambda r:r['start_tick'])
+    result.pop('digest',None)
+    result['digest'] = fingerprint(result)
+    return result
+
+
+def _reopen_regular(initial, vocal, verified):
     result = deepcopy(initial)
     if not verified or not result['ringout_intervals']:
         return result

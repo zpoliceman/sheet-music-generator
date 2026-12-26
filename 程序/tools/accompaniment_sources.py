@@ -11,6 +11,7 @@ import time
 import numpy as np
 import soundfile as sf
 from score_export import read_json, save_json, sha256
+from separation_v2 import POLICY_V2, report_separation_policy
 
 ROOT = Path(__file__).resolve().parents[1]
 OFFICIAL_MODEL_DOCUMENTATION = 'https://github.com/facebookresearch/demucs'
@@ -20,7 +21,9 @@ OFFICIAL_MODEL_DOCUMENTATION = 'https://github.com/facebookresearch/demucs'
 def bind_inputs(vocal_project, demucs_report, references=()):
     vocal_project, demucs_report = Path(vocal_project).resolve(), Path(demucs_report).resolve()
     project, report = read_json(vocal_project), read_json(demucs_report)
+    policy = report_separation_policy(report)
     run = report['checks']['demucs_short_inference']
+    stem_method = POLICY_V2 if policy == POLICY_V2 else 'htdemucs'
     mix = Path(project['inputs']['mix_audio_path']).resolve()
     if sha256(mix) != project['inputs']['mix_audio_sha256']:
         raise ValueError('原混音指纹与认可人声工程不一致。')
@@ -42,13 +45,16 @@ def bind_inputs(vocal_project, demucs_report, references=()):
             raise ValueError('分离人声不是认可谱工程的同一音轨。')
         records[name] = {'path': str(path), 'sha256': digest, 'duration_seconds': info.duration,
                          'sample_rate': info.samplerate, 'channels': info.channels,
-                         'offset_seconds': 0.0, 'method': 'original_mix' if name == 'mix' else 'htdemucs'}
+                         'offset_seconds': 0.0, 'method': 'original_mix' if name == 'mix' else stem_method}
     refs = [{'path': str(Path(p).resolve()), 'sha256': sha256(p),
              'role': 'manual_comparison_only_not_recognizer_input'} for p in references]
-    return {'version': 1, 'vocal_project': str(vocal_project), 'vocal_project_sha256': sha256(vocal_project),
-            'demucs_report': str(demucs_report), 'demucs_report_sha256': sha256(demucs_report),
-            'sources': records, 'references': refs, 'duration_seconds': expected.duration,
-            'source_time_unit': 'original_song_seconds', 'independent_instruments_proven': False}
+    binding = {'version': 1, 'vocal_project': str(vocal_project), 'vocal_project_sha256': sha256(vocal_project),
+               'demucs_report': str(demucs_report), 'demucs_report_sha256': sha256(demucs_report),
+               'sources': records, 'references': refs, 'duration_seconds': expected.duration,
+               'source_time_unit': 'original_song_seconds', 'independent_instruments_proven': False}
+    if policy == POLICY_V2:
+        binding['separation_policy'] = POLICY_V2
+    return binding
 
 
 # 和弦弹唱与伴奏编配：新增官方权重白名单、哈希核验及先短段后整曲的GPU试跑。

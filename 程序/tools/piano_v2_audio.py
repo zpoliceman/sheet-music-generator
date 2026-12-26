@@ -16,6 +16,7 @@ from scipy import signal
 from scipy.ndimage import maximum_filter1d
 
 from accompaniment_analysis import SongClock
+from accompaniment_policy import KEY, uses_transcribed_strum
 from piano_v2_source import check_midi
 from score_export import PPQ
 
@@ -64,6 +65,11 @@ def clock_events(source, arr):
 
 def performance(source, arr):
     """Preserve the anchor, accents and all releases. Offset only secondary chord attacks."""
+    if uses_transcribed_strum(getattr(source,'binding',{}).get(KEY)):
+        from piano_v2_stage import verify_strum_snapshot
+        report = source.instrumental_arrangement_v2
+        verify_strum_snapshot(source.binding,report if 'effective_gate' in report else vars(source),
+                              report['strum_groups'],arr.notes)
     groups = defaultdict(list)
     for n in arr.notes:
         groups[n['on_tick'], n['hand']].append(n)
@@ -74,6 +80,12 @@ def performance(source, arr):
             delay = 0 if n.get('melody_accent') or n['voice_role'] in ('melody', 'bass') else min(.011, .003*i)
             on = max(tick, math.floor(clock.tick(clock.seconds(tick) + delay) + 1e-8))
             on = min(on, n['key_up_tick'] - 1)
+            if 'timeline_v38' in source.gate:
+                from accompaniment_plan_v38 import piano_allowed
+                if not piano_allowed(source.gate,dict(n,on_tick=on)):
+                    on = tick
+                if not piano_allowed(source.gate,dict(n,on_tick=on)):
+                    raise ValueError('钢琴实响起音不在共享门控允许的区间内')
             if (on < tick or not 38 <= n['velocity'] <= 100
                     or any(r['start_tick'] <= on < r['end_tick'] for k in ('rest_intervals', 'ringout_intervals')
                            for r in source.gate.get(k, []))):

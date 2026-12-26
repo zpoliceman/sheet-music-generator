@@ -315,9 +315,13 @@ def _actual_repeat_print(project, folder, plan):
 def _modern_tab_rows(paths, arrangement):
     from guitar_chord_diagrams import read_diagram, left_hand_fret
     from approved_guitar_grips import diagram_start_fret
+    from default_guitar_song_plan_v26 import fine_picking_ticks
+    from guitar_rhythm_beams import rhythm_symbol
+
     ns = '{http://www.w3.org/2000/svg}'
     observed, errors = Counter(), []
     plans = {d['id']: d for d in arrangement.get('fingering_diagrams', [])}
+    fine = fine_picking_ticks(arrangement)
     for path in paths:
         root = ET.parse(path).getroot(); parents = {n: p for p in root.iter() for n in p}
         # 扫弦箭头与实际弦组记谱修正：新增从实际箭头几何与可见指型解码扫弦音，不要求恢复柱式音头。
@@ -364,18 +368,44 @@ def _modern_tab_rows(paths, arrangement):
             if node.get('data-rhythm-duration') is None:
                 continue
             duration = int(node.get('data-rhythm-duration')); flags = int(node.get('data-flags', '0'))
-            if duration < 120 or flags > 2:
+            tick = int(node.get('data-rhythm-tick','-1'))
+            neighbors = parents[node].findall(ns + 'line')
+            shortened = (tick+60 in fine and any(n.get('data-rhythm-tick')==str(tick+60) for n in neighbors))
+            verified_fine = duration==60 and (tick in fine or shortened)
+            if not verified_fine and (duration < 120 or flags > 2):
                 errors.append('visible_modern_rhythm_shorter_than_sixteenth')
             # 吉他编配规则闭环修复：新增从真实横梁高度与端点计层，不相信data-flags自报。
             at = float(node.get('x1')); levels = set()
-            for beam in parents[node].findall(ns + 'line'):
+            for beam in neighbors:
                 if beam.get('stroke-width') != '2' or abs(float(beam.get('y1')) - float(beam.get('y2'))) > .02:
                     continue
                 if min(float(beam.get('x1')), float(beam.get('x2'))) - .02 <= at <= max(float(beam.get('x1')), float(beam.get('x2'))) + .02:
                     levels.add(round(float(beam.get('y1')), 2))
-            expected_flags = 0 if duration >= 480 else 1 if duration >= 240 else 2
+            expected_flags = rhythm_symbol(duration)[0] if verified_fine else (0 if duration >= 480 else 1 if duration >= 240 else 2)
             if levels != {465 - level * 5 for level in range(expected_flags)} or flags != expected_flags:
                 errors.append('visible_modern_beams_differ_from_actual_duration')
+            if verified_fine:
+                stems = {n.get('data-rhythm-tick'):float(n.get('x1')) for n in neighbors
+                         if n.get('data-rhythm-tick') is not None}
+                actual = []
+                for beam in neighbors:
+                    begin, end = beam.get('data-beam-from'), beam.get('data-beam-to')
+                    if str(tick) not in (begin,end):
+                        continue
+                    try:
+                        level = int(beam.get('data-beam-level'))
+                        x1 = stems[begin]
+                        x2 = stems[end] if end else x1+9
+                        y = 465-level*5
+                        if (not 0<=level<expected_flags or abs(float(beam.get('x1'))-x1)>.02
+                                or abs(float(beam.get('x2'))-x2)>.02 or x1>=x2
+                                or abs(float(beam.get('y1'))-y)>.02 or abs(float(beam.get('y2'))-y)>.02):
+                            raise ValueError('invalid visible beam')
+                        actual.append((level,begin,end))
+                    except (TypeError, ValueError, KeyError):
+                        errors.append('visible_modern_fine_beam_geometry')
+                if {b[0] for b in actual}!=set(range(expected_flags)) or len(actual)!=len(set(actual)):
+                    errors.append('visible_modern_fine_beam_count')
     wanted = Counter((n['id'], n['string'], n['fret'], n['start_tick']) for n in arrangement['notes'])
     if observed != wanted:
         errors.append('chronological_visible_modern_tab_differs_from_project')

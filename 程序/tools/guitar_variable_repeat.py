@@ -321,5 +321,8 @@ def validate_repeat_plan(plan, project):
             errors.append('实际反复展开时值与来源总长不符。')
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         errors.append('实际反复路线无法展开：' + str(exc))
+    if 'vocal_cleanup_v38' in project['accepted_vocal_project']:
+        from vocal_cleanup_v38 import verify_route
+        result['vocal_music_digest'] = verify_route(project['accepted_vocal_project'],plan)
     result.update(valid=not errors, planning_executed=True, variable_measure_lengths_preserved=not errors)
     return result

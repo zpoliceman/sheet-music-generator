@@ -139,7 +139,11 @@ class _Path:
 
 def _first_palm(xs, fingers, hand, radius):
     sign = 1 if hand == "left" else -1
-    ideal = sum(x - sign * radius * REACH[f] for x, f in zip(xs, fingers)) / len(xs)
+    # Match the serialized Python 3.11 value. Float sum() changed in 3.12.
+    total = 0.0
+    for x, f in zip(xs, fingers):
+        total += x - sign * radius * REACH[f]
+    ideal = total / len(xs)
     return min(xs[0] + radius, max(xs[-1] - radius, ideal))
 
 

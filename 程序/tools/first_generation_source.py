@@ -9,7 +9,7 @@ import math
 import numpy as np
 from score_export import PPQ, TempoMap, read_json, save_json, sha256
 from source_meter_selection import fingerprint
-from first_generation_meter import POLICY, decide_first_generation
+from first_generation_meter import POLICY, ADAPTIVE_POLICY, decide_first_generation
 from source_timing_acceptance import require_isolated_output
 
 
@@ -177,16 +177,30 @@ def _replay_decision(path, expected, binding_fingerprint, policy_fingerprint):
     # 首次生成自动拍轴交接：新增同一进程复算缓存；调用前仍逐文件验SHA，不能缓存绕过篡改检查。
     bound = read_json(path)
     binding = __import__('json').loads(binding_fingerprint)
+    policy = bound['result']['policy']
+    if (bound.get('version') != 1 or fingerprint(policy) != policy_fingerprint
+            or bound['result']['policy_sha256'] != policy_fingerprint):
+        raise ValueError('首次拍轴决定的版本或策略不匹配')
     meta, arrays = read_bound_evidence(bound['evidence_path'], binding)
-    actual = _bound_decision(decide_first_generation(meta, arrays), bound['evidence_path'], binding)
+    actual = _bound_decision(decide_first_generation(meta, arrays, policy=policy), bound['evidence_path'], binding)
     if bound != actual or sha256(path) != expected:
         raise ValueError('首次拍轴决定无法由原声和冻结策略重放')
     return actual
 
 
+def replay_initial_decision(path, binding):
+    # 原始决定与补证层共用同一个入口。外层版本表示文件类型，内部策略决定分组与采样版本。
+    import json
+    path = Path(path).resolve()
+    bound = read_json(path)
+    if bound.get('version') != 1 or bound['result'].get('policy') not in (POLICY, ADAPTIVE_POLICY):
+        raise ValueError('首次拍轴重放需要原始决定和已知策略')
+    return deepcopy(_replay_decision(str(path), sha256(path), json.dumps(binding, sort_keys=True, ensure_ascii=False),
+                                     fingerprint(bound['result']['policy'])))
+
+
 def load_first_decision(path, binding, allow_review=False):
     # 首次生成自动拍轴交接：新增所有普通重导都能核验的新来源层，不借用旧人工或相对单位证书。
-    import json
     path = Path(path).resolve()
     bound = read_json(path)
     if (sha256(bound['evidence_path']) != bound['evidence_sha256']
@@ -216,7 +230,7 @@ def load_first_decision(path, binding, allow_review=False):
         from first_generation_tail import replay_tail_decision
         value = replay_tail_decision(path, binding)
     else:
-        value = deepcopy(_replay_decision(str(path), sha256(path), json.dumps(binding, sort_keys=True, ensure_ascii=False), fingerprint(POLICY)))
+        value = replay_initial_decision(path, binding)
     if value['result']['status'] != 'passed' or value['result']['issues']:
         if not (allow_review and value.get('version') == 5 and value['result'].get('review_clock_available')):
             raise UnresolvedFirstSource(path, value['result'])

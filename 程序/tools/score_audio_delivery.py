@@ -13,6 +13,7 @@ import soundfile as sf
 
 from accompaniment_analysis import SongClock
 from accompaniment_export import write_midi
+from accompaniment_policy import uses_shared_plan, uses_transcribed_strum
 from accompaniment_vocal_playback import align_samples
 from export_timing_revision import write_meter_events
 from guitar_pattern_performance import performance_notes
@@ -175,13 +176,13 @@ def _velocity(note, section, action=None):
 
 
 def _verified_bass_policy(guitar):
-    from accompaniment_policy import enabled
+    from accompaniment_policy import enabled, KEY
     summary = guitar.get('instrumental_arrangement_v2', {})
     if not enabled(summary):
         return None
     from instrumental_arrangement_v2 import _read_bound_evidence
     bound = guitar.get('instrumental_voice_replay', {}).get('instrumental_evidence')
-    if not bound or not enabled(bound) or bound['digest'] != summary.get('evidence_digest'):
+    if not bound or not enabled(bound) or bound[KEY] != summary[KEY] or bound['digest'] != summary.get('evidence_digest'):
         raise ValueError('低音试听版本与证据不一致')
     gate, melody, _ = _read_bound_evidence(bound, bound['input_binding_digest'])
     return gate, melody['polyphonic_ir']
@@ -192,6 +193,9 @@ def performance_dynamics(guitar, notes, sections=()):
     from guitar_performance_actions import action_index
     actions = action_index(guitar)
     policy = _verified_bass_policy(guitar)
+    if policy and uses_shared_plan(guitar.get('default_right_hand_policy_version')):
+        snapshot = guitar['instrumental_voice_replay']['instrumental_evidence']['accompaniment_v38']
+        sections = snapshot['plan']['effective_sections']
     from accompaniment_policy import active, locked
     sweeps = {t['start_tick'] for t in guitar.get('attack_events', ()) if t.get('kind') == 'strum'}
     result = []
@@ -205,6 +209,9 @@ def performance_dynamics(guitar, notes, sections=()):
         current = dict(note, section=section, action_kind=(action or {}).get('kind'),
                        velocity=_velocity(note, section, action))
         current.pop('natural_bass', None)
+        if (uses_transcribed_strum(guitar.get('default_right_hand_policy_version'))
+                and (action or {}).get('realization_kind')=='transcribed_strum'):
+            current['transcribed_strum'] = True
         if (policy and section in INSTRUMENTAL and note.get('role') == 'bass'
                 and note.get('source') == 'instrumental_arrangement_v2' and not note.get('melody_accent')
                 and not locked(guitar, note) and tick not in sweeps and (action or {}).get('kind') != 'strum'):
@@ -238,8 +245,13 @@ def expanded_notes(project, bars=None, *, print_plan=None):
     if bars is None:
         bars = (print_plan or {}).get('actual_measure_timeline') or measure_timeline(project)
     guitar = project['arrangements']['guitar']
-    if (guitar.get('instrumental_arrangement_v2', {}).get('accompaniment_policy_version') == '3.3'
-            and 'instrumental_voice_replay' not in guitar):
+    from accompaniment_policy import enabled, uses_v311_plan
+    enhanced = enabled(guitar.get('instrumental_arrangement_v2', {}))
+    if uses_v311_plan(guitar.get('default_right_hand_policy_version')):
+        from guitar_performance_actions import validate_effective_bindings
+
+        validate_effective_bindings(guitar)
+    if enhanced and 'instrumental_voice_replay' not in guitar:
         # 新生成工程在最终绑定之前也可能先试听，只读验证本轮保存的完整证据。
         evidence = project['instrumental_arrangement_v2']['replay']['evidence']
         guitar = dict(guitar, instrumental_voice_replay=dict(instrumental_evidence=evidence))
@@ -252,7 +264,7 @@ def expanded_notes(project, bars=None, *, print_plan=None):
         notes = _stationary_notes(print_plan, bars, guitar, played)
     else:
         notes = played
-    if guitar.get('instrumental_arrangement_v2', {}).get('accompaniment_policy_version') == '3.3':
+    if enhanced:
         # 同一印刷行在二遍可能缩短、换指或休止，以实际小节的逐弦记录为准。
         from accompaniment_policy import active, locked
         bound = guitar['instrumental_voice_replay']['instrumental_evidence']
@@ -289,7 +301,25 @@ def expanded_notes(project, bars=None, *, print_plan=None):
                 n = dict(n, end_tick=end)
             notes.append(n)
     sections = project.get('shared_analysis', {}).get('sections', ())
+    if enhanced and uses_shared_plan(guitar.get('default_right_hand_policy_version')):
+        from accompaniment_plan_v38 import allowed
+        timeline = bound['gate']['timeline_v38']
+        for n in notes:
+            if not locked(guitar,n) and not allowed(timeline,n['start_tick'],
+                    n.get('role')=='instrumental_melody' or n.get('verified_lead')):
+                raise ValueError('反复展开后的吉他起音越过共享演奏门控')
     return performance_dynamics(guitar, notes, sections)
+
+
+def melody_preview(vocal):
+    """简谱导出与右手试听使用同一组清理后的实际发声起止。"""
+    if 'vocal_cleanup_v38' in vocal:
+        from vocal_cleanup_v38 import verify_music, predecessor
+        predecessor(vocal)
+        verify_music(vocal)
+    return dict(instrument='piano',pedal=[],notes=[
+        dict(n,start_tick=n['playback_start_tick'],end_tick=n['playback_end_tick'],
+             velocity=80,hand='right') for n in vocal['quantized_notes']])
 
 
 def delivery_parts(project, *, print_plan=None):
@@ -408,6 +438,21 @@ def _slide_phase(chain, clock, sample_rate, frames):
 def guitar_buffer(notes, clock, frames, rest_intervals, sample_rate, origin):
     """网页选区、整曲和正式导出共用同一种拨弦音色、力度响应和休止区。"""
     output = np.zeros(frames, dtype=np.float32)
+    following = {}
+    if any(n.get('transcribed_strum') for n in notes):
+        next_on = {}
+        for n in sorted(notes,key=lambda r:r['start_tick'],reverse=True):
+            s = n['string']
+            if n.get('transcribed_strum'):
+                # 同弦若在逻辑收音点再次触弦，尾音最多保留到逐弦展开后的实际起音。
+                nxt = next_on.get(s)
+                finish = n['end_tick']
+                if nxt is not None and nxt<=finish+20:
+                    finish = nxt
+                stop = clock.seconds(finish)
+                following[id(n)] = min([stop]+[r['start_seconds'] for r in rest_intervals
+                                               if r['start_seconds']>clock.seconds(n['start_tick'])])
+            next_on[s] = n['start_tick']
     slides = {(n['start_tick'], n['string']):n for n in notes if n.get('legato_in') == 'slide'}
     for note in notes:
         if note.get('legato_in') == 'slide':
@@ -420,6 +465,8 @@ def guitar_buffer(notes, clock, frames, rest_intervals, sample_rate, origin):
         linked = chain[-1].get('legato_out') in ('hammer_on','pull_off')
         tail = .021 if linked else .08
         release_at = round((clock.seconds(chain[-1]['end_tick']) - origin + tail) * sample_rate)
+        if id(note) in following:
+            release_at = min(release_at,round((following[id(note)]-origin)*sample_rate))
         if note.get('natural_bass'):
             # 琴弦止音点已经过网格裁剪，淡出也应落在止音点之前。
             stop = min([note['end_tick']] + [n['start_tick'] for n in notes
@@ -469,6 +516,8 @@ def guitar_buffer(notes, clock, frames, rest_intervals, sample_rate, origin):
         if soft:
             attack = attack*attack*(3-2*attack)
         release = np.minimum(1.0, ((release_at - start) / sample_rate - t) / (tail if linked else .06))
+        if id(note) in following:
+            release = np.clip((release_at-1-start-t*sample_rate)/(.009*sample_rate),0.,1.)
         if linked:
             release = release*release*(3-2*release)
         output[a:b] += tone * attack * release * (note['velocity'] / 127.0) ** exponent * .11
@@ -729,6 +778,9 @@ def deliver(project, output_dir, label, *, guitar_only=False, skip_originals=Fal
         transpose = int(vocal['notation'].get('transpose_semitones', 0))
         for key, (source, offset) in sources.items():
             aligned = aligned_source(source, offset, clock.audio_origin_seconds, frames, 0 if key == 'mix' else transpose)
+            if key=='vocals' and 'vocal_cleanup_v38' in vocal:
+                from vocal_cleanup_v38 import audition
+                aligned = audition(aligned,SAMPLE_RATE,clock.audio_origin_seconds,vocal)
             write_mp3(staged[key + '_audio'], aligned)
         samples = synthesize_guitar_samples(track['notes'], clock, frames, rests)
         path = staged.get('vocals_audio', vocals_path)

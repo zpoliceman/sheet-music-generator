@@ -263,8 +263,9 @@ class Delivery(unittest.TestCase):
         from score_follow_render import RUNTIME,replay
         from score_follow_build import song_metadata
         from right_hand_delivery import deliver
-        binding=next((ROOT/'可编辑工程').glob('*/*/release*/binding.json'))
-        self.song=json.loads(binding.read_bytes())['song']
+        self.song='孙燕姿 - 银泰'
+        binding, = (ROOT/'可编辑工程'/self.song).glob('*/release_v33/binding.json')
+        self.assertEqual(json.loads(binding.read_bytes())['song'], self.song)
         s=next(iter_sources(songs=[self.song]))
         self.assertTrue(s.timing['full_recording'])
         self.files=make_song(self.server,self.song)

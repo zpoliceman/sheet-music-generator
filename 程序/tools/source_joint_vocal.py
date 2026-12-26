@@ -342,5 +342,7 @@ def project_joint_voice(original, binding, decision, correction):
         'decision_sha256': correction['decision_sha256'], 'issues': deepcopy(decision['issues']),
         'observed_beat_count': len(decision['effective_source_clock']['beats']),
         **({'unobserved_head_projection': deepcopy(head)} if head else {})}
+    if decision.get('joint_rhythm', {}).get('policy', {}).get('version') == 6:
+        updated['source_clock_grouping']['joint_policy_version'] = 6
     return updated
 

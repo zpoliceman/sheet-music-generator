@@ -20,6 +20,9 @@ POLICY = {'version': 2, 'mode': 'first_generation_source_clock',
           'fixed_pulse_seconds_preserved': True, 'human_answers_or_score_timing_used': False,
           'pitch_chord_and_lyric_decoder_called': False, 'normal_publication_allowed': False}
 
+ADAPTIVE_POLICY = {**deepcopy(POLICY), 'version': 3, 'grouping_version': 4,
+                   'half_beat_grid_uses_observed_labels': True}
+
 
 def evidence_tracks(meta, arrays):
     # 首次生成自动拍轴交接：新增匿名数据读取；保留原声顺序和音区，不接收工程、歌词或曲名。
@@ -82,7 +85,7 @@ def cycle_counterfactual(candidate, tracks, windows):
             'opposing_first_role_windows': sum(row['third_role_supported'] for row in rows)}
 
 
-def _coverage(beats, arrays, tracks, duration, count=4):
+def _coverage(beats, arrays, tracks, duration, count=4, *, legacy_grid=False):
     # 首次生成自动拍轴交接：新增独立覆盖，尾窗取足上下文，但末端未观察范围仍单独阻止通过。
     first, last = beats[0]['seconds'], beats[-1]['seconds']
     period = float(np.median(np.diff([b['seconds'] for b in beats])))
@@ -90,7 +93,8 @@ def _coverage(beats, arrays, tracks, duration, count=4):
     for start in np.arange(0., duration, SELECTION_POLICY['window_seconds']):
         end = min(duration, float(start) + SELECTION_POLICY['window_seconds'])
         context_start = max(0., min(float(start), end - (SELECTION_POLICY['minimum_bars_per_window'] + 1) * count * period))
-        row = score_candidate_window(beats, 0, arrays, tracks, (context_start, end), count=count)
+        row = score_candidate_window(beats, 0, arrays, tracks, (context_start, end), count=count,
+                                     legacy_grid=legacy_grid)
         reasons = list(row['conflicts'])
         if not row['eligible']:
             reasons.append('source_activity_or_observed_bars_insufficient')
@@ -116,8 +120,11 @@ def _coverage(beats, arrays, tracks, duration, count=4):
             'edge_ranges': edge, 'issues': issues, 'full_audio_duration_seconds': duration}
 
 
-def decide_first_generation(meta, arrays):
+def decide_first_generation(meta, arrays, *, policy=None):
     # 首次生成自动拍轴交接：新增完整候选决定，先重放既有层级比较，再核验每个候选的分组和覆盖。
+    policy = ADAPTIVE_POLICY if policy is None else policy
+    if policy not in (POLICY, ADAPTIVE_POLICY):
+        raise ValueError('未知首次拍轴策略')
     validate_ordered_evidence(meta, arrays)
     legacy = select_meter(meta, arrays)
     model = {key: arrays[key] for key in RAW_MODEL_KEYS}
@@ -129,11 +136,13 @@ def decide_first_generation(meta, arrays):
     candidates = []
     for item in legacy['ranked_candidates']:
         pulse = decoded[item['candidate_index']]
-        grouping = group_fixed_pulses([beat['seconds'] for beat in pulse['beats']], arrays, tracks, version=3)
+        grouping = group_fixed_pulses([beat['seconds'] for beat in pulse['beats']], arrays, tracks,
+                                      version=policy['grouping_version'])
         candidate = deepcopy(pulse)
         candidate['beats'] = deepcopy(grouping['beats'])
         counter = cycle_counterfactual(candidate, tracks, intervals)
-        coverage = _coverage(candidate['beats'], arrays, tracks, duration)
+        coverage = _coverage(candidate['beats'], arrays, tracks, duration,
+                             legacy_grid=not policy.get('half_beat_grid_uses_observed_labels', False))
         # 首次生成自动拍轴交接：新增分组后反相位挑战；单一模板高分不能替代原伴奏组头支持。
         counter_issues = []
         if grouping['status'] == 'supported':
@@ -155,7 +164,7 @@ def decide_first_generation(meta, arrays):
     issues = ([{'kind': 'notation_level_unresolved', 'reasons': level['issues']}] if level['status'] != 'selected' else [])
     issues += phase_issues + deepcopy(chosen['coverage']['issues'])
     allowed = not issues
-    return {'version': 1, 'policy': deepcopy(POLICY), 'policy_sha256': fingerprint(POLICY),
+    return {'version': 1, 'policy': deepcopy(policy), 'policy_sha256': fingerprint(policy),
             'mix_sha256': meta['mix_sha256'], 'raw_evidence_sha256': meta['array_sha256'],
             'legacy_selection_sha256': fingerprint(legacy), 'notation_level': level,
             'bar_first_beat': {'status': phase_status, 'issues': phase_issues,

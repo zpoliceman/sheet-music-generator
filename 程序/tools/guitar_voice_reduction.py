@@ -73,7 +73,7 @@ def apply_plan(shared,vocal,arrangement,context,recipe):
     if source_phrase_version not in (0, 1) or result['configuration'].get('instrumental_source_phrase_version', 0) != source_phrase_version:
         raise ValueError('初次逻辑乐句策略与来源配方不一致。')
     entry_version = recipe.get('vocal_entry_handover_version', 0)
-    if type(entry_version) is not int or entry_version not in (0, 1) or result['configuration'].get('vocal_entry_handover_version', 0) != entry_version:
+    if type(entry_version) is not int or entry_version not in (0, 1, 2) or result['configuration'].get('vocal_entry_handover_version', 0) != entry_version:
         raise ValueError('初次唱段低音交接策略与来源配方不一致。')
     locked=set(result.get('initial_companion_register_protection',{}).get('pitch_locks',{}))
     roles=role_records(shared,notes,core,locked);attacks={}
@@ -206,7 +206,7 @@ def require_voice_plan(shared,vocal,guitar,_ancestors=()):
             or snapshot['recipe'].get('source_phrase_version', 0) != source_phrase_version):
         raise ValueError('吉他原始逻辑乐句版本与绑定来源不一致。')
     entry_version = info.get('vocal_entry_handover_version', 0)
-    if (type(entry_version) is not int or entry_version not in (0, 1)
+    if (type(entry_version) is not int or entry_version not in (0, 1, 2)
             or guitar.get('configuration', {}).get('vocal_entry_handover_version', 0) != entry_version
             or snapshot['recipe'].get('vocal_entry_handover_version', 0) != entry_version):
         raise ValueError('吉他初次唱段低音交接版本与绑定来源不一致。')

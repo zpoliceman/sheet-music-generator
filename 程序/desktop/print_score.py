@@ -219,8 +219,6 @@ def main():
                              f"指板宽度最大偏差 {geometry['max_chart_width_error_mm']:.3f} 毫米")
         (output/'吉他伴奏谱/实印边界.json').write_text(json.dumps(geometry,ensure_ascii=False,indent=1),'utf8')
     vocal_source = output.parent / 'prepared_vocal'
-    command([MODEL_PYTHON, '-B', '-X', 'utf8', ROOT / 'desktop/prepare_vocal_print.py', '--source', source, '--output', vocal_source])
-    vocal = vocal_pdf(source, output / '简谱', vocal_source)
     sys.path.insert(0, str(ROOT / 'tools'))
     from tempo_display import reference_tempo_caption
     performance_source = Path(guitar['performance_project']).resolve(strict=True)
@@ -229,7 +227,11 @@ def main():
     performance_sha = sha(performance_source)
     performance_plan = performance_source.parent/'guitar/repeat_plan.json'
     performance_plan_sha = sha(performance_plan)
-    caption = reference_tempo_caption(read(performance_source)['accepted_vocal_project'])
+    voice = read(performance_source)['accepted_vocal_project']
+    vocal_input = performance_source if 'vocal_cleanup_v38' in voice else source
+    command([MODEL_PYTHON, '-B', '-X', 'utf8', ROOT / 'desktop/prepare_vocal_print.py', '--source', vocal_input, '--output', vocal_source])
+    vocal = vocal_pdf(vocal_input, output / '简谱', vocal_source)
+    caption = reference_tempo_caption(voice)
     tempo_checks = {}
     roles = {}
     for kind, role in zip(('吉他伴奏谱', '简谱'), PDF_ROLES):

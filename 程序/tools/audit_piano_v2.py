@@ -1,6 +1,7 @@
 """完整账本回归。重新读回序列化成品，逐音重放并核验原始乐段门控。"""
 from __future__ import annotations
 
+from accompaniment_policy import uses_precise_plan, uses_shared_plan, uses_transcribed_strum, uses_v310_plan
 from collections import Counter, defaultdict
 from hashlib import sha256
 from itertools import combinations, groupby
@@ -56,7 +57,19 @@ def _hits(rows, t, sid):
 def gate_errors(source, spans):
     """从独立重放所得的发声终点检查休止，另查主奏专用窗、织体窗和纯扫弦动作。"""
     errors = []
+    from accompaniment_policy import MOTIF_FIELDS, verified_motif
+    from instrumental_entry_gate import lead_window
     gate = source.gate
+    version = getattr(source,'binding',{}).get('accompaniment_policy_version')
+    precise = uses_precise_plan(version)
+    if uses_transcribed_strum(version):
+        from piano_v2_stage import verify_strum_snapshot
+        report = source.instrumental_arrangement_v2
+        try:
+            verify_strum_snapshot(source.binding,report if 'effective_gate' in report else vars(source),
+                                  report['strum_groups'],spans)
+        except ValueError as exc:
+            errors.append(dict(reasons=[str(exc)]))
     pure = {s["section_id"] for s in source.pure_strum_sections}
     original = {r["event_id"]: r for r in source.polyphonic_ir["lead_voice"]}
     expected = {(r["start_tick"], r["direction"], r["id"])
@@ -68,30 +81,69 @@ def gate_errors(source, spans):
         section = next((s for s in source.sections if s["start_tick"] <= t < s["end_tick"]), None)
         sid = section["section_id"] if section else None
         failures = []
+        if 'timeline_v38' in gate:
+            from accompaniment_plan_v38 import piano_allowed
+            if not piano_allowed(gate,n):
+                failures.append('shared_gate')
         if any(t < r["end_tick"] and n["sound_end_tick"] > r["start_tick"] for r in gate["rest_intervals"]):
             failures.append("rest")
         if _hits(gate["ringout_intervals"], t, sid):
             failures.append("ringout")
-        if sid:
+        measured = uses_shared_plan(version) and n.get('origin')
+        vocal_entry = False
+        if measured:
+            from piano_original_v38 import verify_source_lead, verify_source_note
+            if not verify_source_note(source,n):
+                failures.append('unbound_original')
+            if precise and n.get('vocal_strum_entry'):
+                from piano_original_v38 import vocal_strum_entry
+                vocal_entry = (n['origin']=='guitar_strum' and sid==n['vocal_strum_entry']
+                               and vocal_strum_entry(source,n['source_id'],t)==sid)
+                if not vocal_entry:
+                    failures.append('unbound_vocal_entry')
+                elif n.get('section_id')!=sid:
+                    failures.append('section_id')
+            if (precise and (n.get('source_lead') or n.get('verified_lead_ref')
+                    or _hits(gate.get('lead_opened_intervals',()),t,sid)) and not verify_source_lead(source,n)):
+                failures.append('unbound_lead_only')
+        if sid and not vocal_entry:
             if n["section_id"] != sid or not _hits(gate["allowed_onset_intervals"], t, sid):
                 failures.append("allowed_onset")
             opened = _hits(gate.get("lead_opened_intervals", []), t, sid)
-            if sid in pure:
+            if sid in pure and not (n['voice_role']=='melody' and any(
+                    n['source_id'] in s.get('fill_refs',()) and sid==s['section_id']
+                    for s in source.pure_strum_sections)):
                 if n["voice_role"] not in ("strum", "bass") or not n.get("sweep"):
                     failures.append("invented_strum")
                 elif n["hand"] == "right":
                     actual.add((t, n["sweep"], n["source_id"]))
-            if n["voice_role"] == "melody":
+            if measured:
+                if not n.get('source_lead') and (opened or not _hits(gate['texture_onset_intervals'],t,sid)):
+                    failures.append('texture')
+            elif n["voice_role"] == "melody":
                 r = original.get(n["source_id"])
                 if (not r or r["section_id"] != sid or not 60 <= n["pitch_midi"] <= 84
                         or (n["pitch_midi"] - r["pitch_midi"]) % 12 or (opened and not r.get("verified_attack"))):
                     failures.append("lead")
-                elif not any(g["section_id"] == sid and g["start_seconds"] <= r["start_seconds"] < g["end_seconds"]
+                elif precise:
+                    from accompaniment_plan_v39 import lead_onset
+                    if (lead_onset(gate,source.clock,source.actual_measure_timeline,section,r,
+                                   verified=bool(r.get('verified_attack')))!=t
+                            or n.get('source_start_seconds')!=r['start_seconds']
+                            or verified_motif(r) and (not verified_motif(n) or any(n.get(k)!=r[k] for k in MOTIF_FIELDS))):
+                        failures.append('lead_seconds')
+                elif verified_motif(r):
+                    window = lead_window(gate["allowed_onset_intervals"], r, r["start_seconds"])
+                    if (not window or not window["start_tick"] <= t < window["end_tick"]
+                            or not verified_motif(n) or n.get("source_start_seconds") != r["start_seconds"]
+                            or any(n.get(k) != r[k] for k in MOTIF_FIELDS)):
+                        failures.append("motif_source")
+                elif not any(g.get("section_id") == sid and g["start_seconds"] <= r["start_seconds"] < g["end_seconds"]
                              and g["start_tick"] <= t < g["end_tick"] for g in gate["allowed_onset_intervals"]):
                     failures.append("lead_seconds")
             elif opened or not _hits(gate.get("texture_onset_intervals", gate["allowed_onset_intervals"]), t, sid):
                 failures.append("texture")
-        elif n["voice_role"] in ("melody", "inner", "strum"):
+        elif not measured and n["voice_role"] in ("melody", "inner", "strum"):
             failures.append("outside_section")
         if failures:
             errors.append(dict(id=n["id"], tick=t, reasons=failures))
@@ -124,15 +176,27 @@ def _music(source, arrangement):
     by_chord = {c["chord_id"]: c for c in source.chords}
     wrong_bass, velocity_errors, short_attacks, tone_errors, rhythm_errors = [], [], [], [], []
     unharmonized_leads = []
+    version = source.binding.get('accompaniment_policy_version')
+    shared = uses_shared_plan(version)
+    fine = uses_v310_plan(version)
+    from piano_original_v38 import source_note_grid, verify_source_note
+
     for n in rows:
         c = by_chord.get(n["chord_id"])
         t = n["on_tick"]
         bar = source.actual_measure_timeline[n["measure"] - 1]
-        if (not bar["start_tick"] <= t < bar["end_tick"] or (t - bar["start_tick"]) % 120
-                or n["written_end_tick"] < t + 120):
+        measured = shared and n.get('origin')
+        verified = measured and verify_source_note(source,n)
+        grid = source_note_grid(source,n) if fine and verified else 120
+        if (not bar["start_tick"] <= t < bar["end_tick"] or (t - bar["start_tick"]) % grid
+                or n["written_end_tick"] < t + grid):
             rhythm_errors.append(n["id"])
         if c and not c["start_tick"] <= t < c["end_tick"]:
             tone_errors.append(n["id"])
+        if measured:
+            if not verified:
+                tone_errors.append(n['id'])
+            continue
         if n["voice_role"] == "bass" and (not c or n["pitch_midi"] % 12 != c["bass_pc"]):
             wrong_bass.append(n["id"])
         if n["voice_role"] == "melody" and c is None:
@@ -159,6 +223,23 @@ def _music(source, arrangement):
                if n.get("melody_accent") and n.get("polyphonic_event_id")
                and not any(s["section_id"] == n["section_id"] for s in source.pure_strum_sections)}
     kept = {n["source_id"] for n in leads if n["melody_accent"]}
+    if uses_shared_plan(source.binding.get('accompaniment_policy_version')):
+        # 只有来源落在实际接管区间或有主唱保护时，才从旧主奏重音清单中转出。
+        plan = source.accompaniment_v38['plan']
+        for r in arrangement.source_decisions:
+            ref = next((n for n in source.polyphonic_ir['lead_voice'] if n['event_id']==r.get('source_id')),None)
+            if not ref:
+                continue
+            tick = source.clock.tick(ref['start_seconds'])
+            if r['reason']=='source_replacement':
+                t = r['tick']
+                if (any(b.get('source_channel') and b['start_tick']<=t<b['end_tick']
+                        for b in arrangement.form_plan['bar_assignments']) or
+                        any(f['start_tick']<=t<f['end_tick'] for f in plan['foreground_phrases'])):
+                    accents.discard(ref['event_id'])
+            elif r['reason']=='vocal_protection' and any(v['kind']=='wordless_vocal'
+                    and v['start_tick']<=tick<v['end_tick'] for v in plan['voice']):
+                accents.discard(ref['event_id'])
     return dict(wrong_bass=wrong_bass, velocity_errors=velocity_errors, short_attacks=short_attacks,
                 tone_errors=tone_errors, rhythm_errors=rhythm_errors, unharmonized_leads=unharmonized_leads,
                 pure=pure, melody=len(leads), melody_range=[min(n["pitch_midi"] for n in leads),
@@ -189,8 +270,15 @@ def audit_song(source, folder, index):
     seq = [s["main_pattern"] for s in plan["sections"]]
     switches = sum(a != b for a, b in zip(seq, seq[1:]))
     gauges = _metrics(arr.notes, source.clock)
+    structure_ok = 1<=len(patterns)<=3 and switches<=3
+    if uses_shared_plan(source.binding.get('accompaniment_policy_version')):
+        parts = [[r['main_pattern'] for r in group] for _,group in groupby(plan['sections'],lambda s:s['part'])]
+        switches = sum(x!=y for part in parts for x,y in zip(part,part[1:]))
+        structure_ok = all(len(set(part))<=3 and sum(x!=y for x,y in zip(part,part[1:]))<=3 for part in parts)
+        from piano_original_v38 import verify_record
+        verify_record(source.accompaniment_v38,vars(arr))
     valid = (result["valid"] and not gates and not mud and initial == final and voice["longest"] < 4
-             and 1 <= len(patterns) <= 3 and switches <= 3 and switches == plan["macro_switches"]
+             and structure_ok and switches == plan["macro_switches"]
              and bool(arr.notes) and not music["wrong_bass"] and not music["short_attacks"]
              and not music["velocity_errors"] and not music["missing_accents"]
              and not music["tone_errors"] and not music["rhythm_errors"])

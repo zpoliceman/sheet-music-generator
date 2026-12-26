@@ -82,6 +82,9 @@ def replay(source, part, work, font_dir=None):
     if part == 'vocal':
         prep = work/'voice'
         original = source.score/'project.json'
+        if 'vocal_cleanup_v38' in source.project['accepted_vocal_project']:
+            original = work/'performance_voice.json'
+            original.write_text(json.dumps(source.project,ensure_ascii=False),encoding='utf8')
         # Some independent releases exported the draft footer from the
         # editable task. Restore only this flag in a private copy.
         pdf = pdfium.PdfDocument(str(source.paths['vocal_pdf']))

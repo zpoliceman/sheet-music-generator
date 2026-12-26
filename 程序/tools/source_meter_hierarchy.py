@@ -65,7 +65,7 @@ def _compatible_groups(beats, phase, arrays, interval, model):
             'original_first_only_f1': model['f1']}
 
 
-def _ordered_scores(beats, phase, tracks, interval, count=4):
+def _ordered_scores(beats, phase, tracks, interval, count=4, *, legacy_grid=False):
     # 慢拍单位与两曲最小修订：新增低音与和声组的有序内容，以及鼓击整拍／半拍、强拍／反拍分工。
     details, harmony, bass, drum = {}, [], [], 0.
     activity = []
@@ -73,7 +73,7 @@ def _ordered_scores(beats, phase, tracks, interval, count=4):
         local = (track['times'] >= interval[0]) & (track['times'] < interval[1])
         threshold = max(1e-7, np.percentile(track['rms'], 85) * POLICY['minimum_source_activity'])
         active = bool(local.any() and np.percentile(track['rms'][local], 80) > threshold)
-        profiles = sequence_profile(beats, phase, track, interval, count)
+        profiles = sequence_profile(beats, phase, track, interval, count, legacy_grid=legacy_grid)
         row = {'active': active, 'half_beat_profiles': profiles}
         if role in ('bass', 'accompaniment', 'six_guitar', 'six_piano') and active:
             changes = profiles.get('pitch_changes', [0.] * (2 * count))
@@ -103,13 +103,13 @@ def _ordered_scores(beats, phase, tracks, interval, count=4):
     return {'ordered': ordered, 'drum': drum, 'source_has_changes': any(activity), 'tracks': details}
 
 
-def score_candidate_window(beats, phase, arrays, tracks, interval, count=4):
+def score_candidate_window(beats, phase, arrays, tracks, interval, count=4, *, legacy_grid=False):
     # 慢拍单位与两曲最小修订：新增所有候选相同窗口评分，模型与原声支持分开，缺证不等于错拍。
     model = _model_scores(beats, phase, arrays, interval, count)
     # Triple time has one downbeat. Do not credit beat three as a second downbeat.
     groups = ({'group_f1': model['f1']} if count == 3 else
               _compatible_groups(beats, phase, arrays, interval, model))
-    ordered = _ordered_scores(beats, phase, tracks, interval, count)
+    ordered = _ordered_scores(beats, phase, tracks, interval, count, legacy_grid=legacy_grid)
     w = POLICY['weights']
     model_score = float(np.sqrt(max(0., model['beat_probability'] * groups['group_f1'])))
     score = w['model'] * model_score + w['ordered'] * (.5 + .5 * ordered['ordered']) + w['drum'] * (.5 + .5 * ordered['drum'])

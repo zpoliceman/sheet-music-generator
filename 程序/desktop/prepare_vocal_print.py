@@ -61,8 +61,12 @@ def main():
     project = read_json(source)
     from listening_meter_projection import project_score
     from listening_score_decisions import apply_decisions
-    project_score(project)
-    apply_decisions(project)
+    if 'vocal_cleanup_v38' in project['accepted_vocal_project']:
+        from vocal_cleanup_v38 import verify_music
+        verify_music(project['accepted_vocal_project'])
+    else:
+        project_score(project)
+        apply_decisions(project)
     from guitar_instrumental_expression import reference_vocal
     vocal = reference_vocal(project['accepted_vocal_project'],project['arrangements']['guitar'])
     draft_caption = '待校对自动草稿 · ' if project.get('automatic_draft') else ''

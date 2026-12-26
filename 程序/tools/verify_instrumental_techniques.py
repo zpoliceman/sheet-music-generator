@@ -79,7 +79,15 @@ def inspect(song, path, snapshot=None):
     v = p['accepted_vocal_project']
     evidence = r['replay']['evidence']
     assert evidence['technique_policy_version'] == g['default_right_hand_plan']['technique_policy_version'] == VERSION
-    if snapshot:
+    if r.get('pure_strum_policy_version') in (3,4):
+        rebuilt,_ = replay_final_project(p['shared_analysis'],v,g)
+        old = deepcopy(rebuilt['arrangements']['guitar'])
+        assert old['instrumental_techniques']==g['instrumental_techniques']
+        old['default_right_hand_plan'].pop('technique_policy_version')
+        assert not {i for e in g['default_pattern_actions'] if e.get('pattern_id')=='INST_PURE_STRUM'
+                    for i in e['note_ids']}.intersection(
+                        t[k] for t in g['instrumental_techniques'] for k in ('from_note_id','to_note_id'))
+    elif snapshot:
         d = json.loads(snapshot.read_bytes())
         assert d['song'] == song
         old = d['g']

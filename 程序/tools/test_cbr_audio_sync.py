@@ -21,16 +21,45 @@ from piano_v2_source import ROOT, RECEIVED, INSTALLED, _catalog
 from score_follow_build import RUNTIME, read_parts, recompose_audio_revision
 from score_follow_sources import iter_sources
 from test_score_follow_delivery import SCRIPT, PW, tree, file_digest
+from returned_catalogue import follow_assets, render_library
 
 LIVE = ROOT/RECEIVED
 ROLES = rev.AUDIO_ROLES_V2
 
 
+def historical_snapshot(live=LIVE):
+    """Only these 24 songs participated in the v1 -> v2 sound revision."""
+    prior = json.loads((live/'全部乐谱.download.json').read_bytes())
+    ledger = prior['guitar_audio_revisions']
+    titles = ledger['songs'].keys()
+    follow = dict(prior['follow'], songs=[r for r in prior['follow']['songs'] if r['song'] in titles])
+    entries, pages = {}, {}
+    for item in prior['files']:
+        if item['song'] in titles:
+            path = live/item['path']
+            entries.setdefault(item['song'], {})[item['role']] = path
+            if 'pages' in item:
+                pages[path] = item['pages']
+    if len(titles) != 24 or entries.keys() != titles:
+        raise ValueError('历史迁移必须包含全部 24 首')
+    result = render_library(live/'乐谱', entries, row_source=prior['html'], reported=pages,
+                            editors={k:v for k,v in prior['editors'].items() if k in titles},
+                            history_source=prior['history_html'], follow=follow)
+    if result['files'] != [f for f in prior['files'] if f['song'] in titles]:
+        raise ValueError('历史成品与现行清单不同')
+    return dict(result, guitar_audio_revisions=ledger)
+
+
 def prepare_upgrade_fixture(root, batch):
-    prior = json.loads((LIVE/'全部乐谱.download.json').read_bytes())
+    prior = historical_snapshot()
     rows = deepcopy(prior['guitar_audio_revisions']['songs'])
     v1_rows = {}
-    shutil.copytree(LIVE/'跟谱', root/'跟谱')
+    for item in follow_assets(prior['follow']):
+        dst = root/item['path']
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(LIVE/item['path'], dst)
+    for title in rows:
+        shutil.copytree(ROOT/'钢琴工程归档'/title, root.parent/'钢琴工程归档'/title)
     for item in prior['files']:
         if item['role'] not in ROLES:
             dst = root/item['path']
@@ -96,7 +125,6 @@ class Library(unittest.TestCase):
             manifest = root/delivery.SNAPSHOT
             prior, rows = prepare_upgrade_fixture(root, batch)
             (root/'.lock').write_bytes(b'0')
-            shutil.copytree(ROOT/'钢琴工程归档', base/'钢琴工程归档')
             for version in prior['editors'].values():
                 shutil.copytree(ROOT/INSTALLED/version, base/INSTALLED/version)
             frozen = delivery._protected_cbr(base, root, prior)
@@ -222,7 +250,7 @@ class Encoding(unittest.TestCase):
     def test_vbr_each_role(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            prior = json.loads((LIVE/'全部乐谱.download.json').read_bytes())
+            prior = historical_snapshot()
             rows = prior['guitar_audio_revisions']['songs']
             title = next(iter(rows))
             clip = root/'sample.mp3'

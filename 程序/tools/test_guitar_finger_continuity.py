@@ -57,7 +57,8 @@ class GenerationTests(unittest.TestCase):
                 p['shared_analysis'] = refresh_shared(p['shared_analysis'],voice,print_cache_dirs(path.parent))
                 project_score(p)
                 apply_decisions(p)
-                options = dict(source_dir=path.parent,repeat_plan={**route,'instrumental_source_timeline':native})
+                options = dict(source_dir=path.parent,voice_policy_version='3.2',
+                               repeat_plan={**route,'instrumental_source_timeline':native})
                 old = deepcopy(p)
                 prepare_default_instrumentals(p,**options)
                 evidence = p['instrumental_arrangement_v2']['replay']['evidence']

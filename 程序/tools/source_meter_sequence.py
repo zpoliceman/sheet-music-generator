@@ -41,14 +41,21 @@ def validate_ordered_evidence(meta, arrays):
                 raise ValueError('有序原声向量维度或数值错误')
 
 
-def sample_grid(beats, phase, track, start, end, divisions=2, count=4):
+def sample_grid(beats, phase, track, start, end, divisions=2, count=4, *, legacy_grid=False):
     # 慢拍单位与两曲最小修订：新增统一半拍格；同一段原音按候选单位排列，绝不更改原拍点秒数。
     seconds = np.array([r['seconds'] for r in beats])
     quarters = np.arange(len(seconds), dtype=float)
     grid = np.arange(0., len(seconds) - 1, 1. / divisions)
     at = np.interp(grid, quarters, seconds)
-    origin = beats[0]['beat'] - 1 + phase
-    labels = np.rint((grid + origin) * divisions).astype(int) % (count * divisions)
+    if legacy_grid:
+        # 已保存的首次策略 v2 按当时的全曲固定格重放覆盖评分。
+        origin = beats[0]['beat'] - 1 + phase
+        labels = np.rint((grid + origin) * divisions).astype(int) % (count * divisions)
+    else:
+        # 从所属整拍读位置。两拍过渡之后，下一个首拍的半拍编号重新从零开始。
+        base, sub = np.divmod(np.rint(grid * divisions).astype(int), divisions)
+        positions = np.array([row['beat'] - 1 for row in beats], dtype=int)
+        labels = ((positions[base] + phase) * divisions + sub) % (count * divisions)
     use = (at >= start) & (at < end)
     return at[use], labels[use]
 
@@ -59,10 +66,10 @@ def cosine_distance(a, b):
     return np.where(norm > 1e-9, np.clip(1 - (a * b).sum(axis=-1) / np.maximum(norm, 1e-9), 0, 1), 0.)
 
 
-def sequence_profile(beats, phase, track, interval, count=4):
+def sequence_profile(beats, phase, track, interval, count=4, *, legacy_grid=False):
     # 慢拍单位与两曲最小修订：新增逐位置攻击和相邻前后音区／音级方向的可复核统计。
     from source_meter_selection import _sample
-    at, labels = sample_grid(beats, phase, track, *interval, count=count)
+    at, labels = sample_grid(beats, phase, track, *interval, count=count, legacy_grid=legacy_grid)
     period = float(np.median(np.diff([r['seconds'] for r in beats])))
     times = track['times']
     profiles = {}

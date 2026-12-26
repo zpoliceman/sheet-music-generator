@@ -7,6 +7,121 @@ sys.path.insert(0,str(ROOT/'tools'))
 from workspace_location import is_score_source, local_path, workspace_root
 
 
+# printing.jobs 已把本文件纳入印谱缓存键。下列模块更新时同步修改摘要。
+STRUM_MODULES = ('accompaniment_policy','vocal_guitar_strum_evidence','default_guitar_song_plan_v21',
+                 'default_guitar_song_plan_v22','guitar_strum_continuity','default_guitar_windows_v22',
+                 'instrumental_pure_strum_v2',
+                 'strum_transcription_evidence','strum_transcription_solver','strum_effective_gate','strum_interlude_v37',
+                 'accompaniment_observations_v38',
+                 'vocal_cleanup_v38',
+                 'accompaniment_plan_v38','accompaniment_plan_v39','accompaniment_plan_v310',
+                 'default_guitar_song_plan_v24','default_guitar_song_plan_v25','default_guitar_song_plan_v26',
+                 'accompaniment_observations_v311','accompaniment_plan_v311','accompaniment_phrase_recovery',
+                 'guitar_phrase_correspondence','guitar_articulation_evidence','default_guitar_song_plan_v27',
+                 'accompaniment_plan_v312','default_guitar_song_plan_v28',
+                 'guitar_harmony_coverage','guitar_source_bass_acceptance',
+                 'guitar_readable_arrangement','guitar_capo',
+                 'instrumental_techniques','guitar_finger_continuity','guitar_technique_notation',
+                 'measure_row_policy',
+                 'instrumental_pure_strum_v4',
+                 'guitar_instrumental_expression',
+                 'accompaniment_rebar',
+                 'reviewed_bar_boundaries',
+                 'piano_v2_notation',
+                 '../desktop/prepare_vocal_print',
+                 '../desktop/print_score',
+                 'harmony_v2_guitar',
+                 'score_follow_render','score_follow_sources','score_follow_schema',
+                 'guitar_repeat_score',
+                 'accompaniment_export',
+                 'export_timing_revision',
+                 'right_hand_audition',
+                 'instrumental_pure_strum_v3','default_guitar_song_plan_v23','source_accompaniment_quality',
+                 'piano_original_v38','piano_v2_form','piano_v2_patterns','piano_v2_fingering','piano_v2_validate','piano_v2_pedal','piano_v2_voicing','instrumental_fingerstyle_v2',
+                 'piano_v2_source','piano_v2_arrange','piano_v2_stage',
+                 'audit_piano_v2','piano_v2_audio','../desktop/pdf_delivery',
+                 'default_guitar_realization','instrumental_arrangement_v2','instrumental_rhythm_v2',
+                 'instrumental_finalization_v2','guitar_pattern_performance','printed_guitar_baseline',
+                 'score_audio_delivery','guitar_performance_actions','guitar_pattern_selection',
+                 'guitar_strum_notation','guitar_rhythm_beams','instrumental_entry_gate',
+                 'instrumental_pure_strum','polyphonic_ir_v3','voice_decomposition_v3',
+                 'guitar_variable_repeat','guitar_performing_score','shared_original_picking')
+STRUM_CODE_SHA256 = 'ea9a3eb532e69a002a97a1c88fb78416969068690e7cdabe1b7663637a60f9f6'
+
+
+def verify_strum_code():
+    raw = b''.join((ROOT/'tools'/(name+'.py')).read_bytes().replace(b'\r\n',b'\n') for name in STRUM_MODULES)
+    if hashlib.sha256(raw).hexdigest() != STRUM_CODE_SHA256:
+        raise ValueError('演唱扫弦或策略代码已变化，请同步印谱缓存摘要')
+
+
+def prepare_default_print(project, source, project_path, digest, old_plan_path, old_plan, original_bars,
+                          timing_before, editable_score, harmony_evidence):
+    from accompaniment_policy import KEY, uses_vocal_strum, voice_for, is_vocal_right_hand, uses_shared_plan, uses_transcribed_strum
+    from instrumental_finalization_v2 import bind_print_voice, require_project_policy
+    from instrumental_rhythm_v2 import prepare_default_instrumentals
+    report = project.get('instrumental_arrangement_v2', {})
+    evidence = report.get('replay',{}).get('evidence')
+    accompaniment = (evidence or {}).get(KEY)
+    guitar = project['arrangements']['guitar']
+    prior = guitar.get('instrumental_voice_replay',{})
+    if report.get(KEY) != accompaniment or prior.get('instrumental_evidence',{}).get(KEY,accompaniment) != accompaniment:
+        raise ValueError('印谱输入与原伴奏策略不一致')
+    acoustic = accompaniment is not None and uses_vocal_strum(accompaniment)
+    changed = timing_before != project['accepted_vocal_project'].get('timing')
+    if acoustic or 'vocal_strum_evidence' in prior or is_vocal_right_hand(guitar.get('default_right_hand_policy_version')):
+        verify_strum_code()
+        if uses_shared_plan(accompaniment) and changed:
+            from copy import deepcopy
+            from vocal_cleanup_v38 import predecessor
+            from source_timing_revision import rebuild_events
+            raw = project_path.read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=digest:
+                raise ValueError('重投影前的演奏工程已变化')
+            original = json.loads(raw)
+            require_project_policy(original,accompaniment)
+            if original['arrangements']['guitar']['instrumental_voice_replay']!=prior:
+                raise ValueError('重投影前驱与本次协议不符')
+            base = deepcopy(predecessor(original['accepted_vocal_project']))
+            current = project['accepted_vocal_project']
+            base['timing'] = deepcopy(current['timing'])
+            for k in ('measure_count','total_ticks','bar_ticks'):
+                base['statistics'][k] = current['statistics'][k]
+            if 'tempo_events' in current:
+                base['tempo_events'] = deepcopy(current['tempo_events'])
+            rebuild_events(base,base['timing']['measure_timeline'])
+            project['accepted_vocal_project'] = base
+        else:
+            require_project_policy(project,accompaniment)
+            if uses_shared_plan(accompaniment):
+                from instrumental_finalization_v2 import replay_final_project
+                replay_final_project(project['shared_analysis'],project['accepted_vocal_project'],guitar)
+                return
+    version = (voice_for(accompaniment) if accompaniment is not None else
+               ({} if changed else evidence or {}).get('voice_policy_version','3.1' if editable_score else '3.2'))
+    if changed and not uses_transcribed_strum(accompaniment):
+        # 空器乐报告没有依赖旧拍位的主奏和门控区间，沿用已核验的原始缓存绑定。
+        from instrumental_arrangement_v2 import KINDS
+        if (not acoustic or evidence['melody']['polyphonic_ir']['sections']
+                or any(s['kind'] in KINDS for s in project['shared_analysis'].get('sections',()))):
+            evidence = None
+    projected = None
+    if changed and uses_transcribed_strum(accompaniment):
+        from copy import deepcopy
+        # 保存已确认的新拍轴，离线无需再次访问听审决定或原任务目录。
+        seed = deepcopy(project)
+        seed['arrangements']['guitar'].pop('instrumental_voice_replay',None)
+        projected = (seed,{**old_plan,'instrumental_source_timeline':original_bars})
+    vocal = prepare_default_instrumentals(project, source_dir=source, bound_evidence=evidence,
+                                         voice_policy_version=version, accompaniment_policy_version=accompaniment,
+                                         vocal_strum_evidence=prior.get('vocal_strum_evidence'),
+                                         reproject_bars=changed,
+                                         repeat_plan={**old_plan,'instrumental_source_timeline':original_bars})
+    if project.get('instrumental_arrangement_v2'):
+        bind_print_voice(project,project_path,digest,old_plan_path,harmony_evidence=harmony_evidence,
+                         vocal_strum_evidence=vocal,reprojected=changed,projected_seed=projected)
+
+
 def retained_performance_groups(previous, old_bars, bars):
     """Keep the same performance intervals when listening review has moved a bar number."""
     positions = {(b['start_tick'],b['end_tick']):i for i,b in enumerate(bars)}
@@ -32,12 +147,21 @@ def retained_performance_groups(previous, old_bars, bars):
     return result
 
 
+def _fresh_route(project):
+    from accompaniment_policy import uses_transcribed_strum
+
+    plan = project['arrangements']['guitar'].get('default_right_hand_plan',{})
+    return uses_transcribed_strum(plan.get('policy_version')) or plan.get('continuity_evidence',{}).get('qualified',False)
+
+
 def default_reading_route(project, old_plan, previous_groups=(), excluded=()):
     """Both print modes select from the same verified route candidates."""
     from guitar_performing_score import build
     from frozen_phrase_reading import frozen_plan
     from guitar_variable_repeat import build_repeat_plan
 
+    if _fresh_route(project):
+        previous_groups,old_plan = (),{}
     form = build(project, candidate_groups=previous_groups)
     groups = form['picking_sections'] if form else previous_groups
     base = old_plan if old_plan.get('blocks') else build_repeat_plan(project)
@@ -94,11 +218,13 @@ def main():
     default_harmony = not selected and not a.saved_layout and bool(project.get('accepted_vocal_project'))
     harmony_evidence = None
     if default_harmony:
+        from accompaniment_policy import uses_transcribed_strum
         from harmonic_drum_adaptive import print_cache_dirs, refresh_shared, replay_evidence
         vocal = project['accepted_vocal_project']
         editable_score = source.name == 'score' and source.is_relative_to(workspace_root(ROOT)/'可编辑工程')
-        project['shared_analysis'] = refresh_shared(project['shared_analysis'], vocal, print_cache_dirs(source),
-                                                    require_inputs=editable_score)
+        if not uses_transcribed_strum(project.get('instrumental_arrangement_v2',{}).get('accompaniment_policy_version')):
+            project['shared_analysis'] = refresh_shared(project['shared_analysis'], vocal, print_cache_dirs(source),
+                                                        require_inputs=editable_score)
         harmony_evidence = replay_evidence(project['shared_analysis'], vocal)
     from copy import deepcopy
     timing_before = deepcopy((project.get('accepted_vocal_project') or {}).get('timing'))
@@ -108,18 +234,10 @@ def main():
     old_plan_path=source/'guitar/repeat_plan.json'
     old_plan=json.loads(old_plan_path.read_bytes()) if old_plan_path.is_file() else {}
     if default_harmony:
-        from instrumental_rhythm_v2 import prepare_default_instrumentals
-        evidence = project.get('instrumental_arrangement_v2', {}).get('replay', {}).get('evidence')
-        accompaniment = (evidence or {}).get('accompaniment_policy_version')
-        if timing_before != project['accepted_vocal_project'].get('timing'):
-            evidence = None
-        version = (evidence or {}).get('voice_policy_version', '3.1' if editable_score and not accompaniment else '3.2')
-        prepare_default_instrumentals(project, source_dir=source, bound_evidence=evidence,
-                                     voice_policy_version=version, accompaniment_policy_version=accompaniment,
-                                     repeat_plan={**old_plan, 'instrumental_source_timeline':original_bars})
-        if project.get('instrumental_arrangement_v2'):
-            from instrumental_finalization_v2 import bind_print_voice
-            bind_print_voice(project, project_path, digest, old_plan_path, harmony_evidence=harmony_evidence)
+        prepare_default_print(project,source,project_path,digest,old_plan_path,old_plan,original_bars,
+                              timing_before,editable_score,harmony_evidence)
+        if _fresh_route(project):
+            previous_groups,old_plan = (),{}
         if previous_groups:
             previous_groups=retained_performance_groups(previous_groups,previous_bars,measure_timeline(project))
         revised = True
@@ -157,7 +275,7 @@ def main():
         from frozen_phrase_reading import written_out_plan
         choice_path = source/'guitar/print_order.json'
         choice = json.loads(choice_path.read_bytes()) if choice_path.is_file() else {}
-        if (choice.get('order')=='written_out' and choice.get('project_sha256')==digest
+        if (not _fresh_route(project) and choice.get('order')=='written_out' and choice.get('project_sha256')==digest
                 and old_plan_path.is_file() and choice.get('repeat_plan_sha256')==hashlib.sha256(old_plan_path.read_bytes()).hexdigest()):
             form,default_plan = None,written_out_plan(project,old_plan)
         else:
@@ -285,5 +403,9 @@ def draw_saved_route(project, plan, output):
             if child.tag!=NS+'rect':body.append(child)
         draw_annotations(wrapper,specs.get(block['id'],[]),draw_marker)
         append_variant_tabs(outer,wrapper,project,plan,block,render_row,timeline)
+        for action in outer.iter(NS+'g'):
+            if action.get('data-action-kind') in ('pinch','air','hold','stop'):
+                for label in action.findall(NS+"text[@y='322']"):
+                    label.set('y','307')
         (rows/f'repeat_{index:03}.svg').write_text(ET.tostring(outer,encoding='unicode'),encoding='utf-8')
 if __name__=='__main__':main()

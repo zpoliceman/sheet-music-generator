@@ -3,6 +3,7 @@ from collections import Counter
 from math import pi, sin
 from statistics import median
 
+from accompaniment_policy import has_motifs, ordered_total, uses_precise_plan, uses_shared_plan
 from piano_v2_patterns import GRID, adapt_pattern, for_meter, load_patterns, meter_name
 
 
@@ -27,6 +28,7 @@ def _features(source):
     vocals = main_vocals(source)
     windows = shared.get("harmony_windows", [])
     rms = ("accompaniment_rms", "harmonic_rms", "drum_rms", "drum_ratio")
+    accumulate = ordered_total if uses_precise_plan(source.binding.get('accompaniment_policy_version')) else sum
     bars = []
     for bar in source.actual_measure_timeline:
         a, z = bar["start_tick"], bar["end_tick"]
@@ -37,7 +39,7 @@ def _features(source):
         # 录音分析和实印路线可能使用不同的小节线，按时间交集取平均。
         weights = [(w, _overlap(w, a, z)) for w in windows if w["start_tick"] < z and w["end_tick"] > a]
         total = sum(length for _, length in weights) or 1
-        level = {k: round(sum(w.get(k, 0.) * l for w, l in weights) / total, 6) for k in rms}
+        level = {k: round(accumulate(w.get(k, 0.) * l for w, l in weights) / total, 6) for k in rms}
         texture = max(shared.get("measure_textures", []), key=lambda r: _overlap(r, a, z), default=None)
         if not texture or not _overlap(texture, a, z):
             texture = {}
@@ -47,6 +49,12 @@ def _features(source):
         segment = max(shared.get("sections", []), key=lambda r: _overlap(r, a, z), default={})
         sung = [v for v in vocals if a <= v["start_tick"] < z]
         sounding = [v for v in vocals if v["start_tick"] < z and v["start_tick"] + v["duration_ticks"] > a]
+        # The extrapolated closing bar can extend beyond the recording. Its
+        # unused suffix must not enter the vocal medians or change earlier patterns.
+        if (has_motifs(source.binding) and bar.get("boundary_basis") == "extrapolated_release"
+                and not sounding and not any(s.get("kind") == "vocal" and _overlap(s, a, z)
+                                              for s in shared.get("sections", ()))):
+            inst, full = span, False
         density = sum(bool(v.get("lyric") or v.get("lyric_index") is not None) for v in sung) * 480 / span
         pitch = median([v["pitch_midi"] for v in sounding] or [0])
         high = sum(min(z, v["start_tick"] + v["duration_ticks"]) - max(a, v["start_tick"])
@@ -64,6 +72,56 @@ def _features(source):
     return bars
 
 
+def _boundaries(source,bars):
+    """标出下次演唱必须重新选型的小节。使用实际小节长度，不假定四拍。"""
+    plan = source.accompaniment_v38['plan']
+    roles = {r['start_tick']:r for r in plan['bars']}
+    quiet = []
+    for w in source.gate['timeline_v38']:
+        if w['state'] not in ('ambient_rest','ringout'):
+            continue
+        a,z = w['start_tick'],w['end_tick']
+        if quiet and quiet[-1][1]==a:
+            quiet[-1][1]=z
+        else:
+            quiet.append([a,z])
+    for b,actual in zip(bars,source.actual_measure_timeline,strict=True):
+        b['pickup'] = bool(actual.get('pickup'))
+        r = roles.get(b['start_tick'],{})
+        b.update(leader=r.get('leader'),style=r.get('style'),reset_before=None)
+        b['silent_bar'] = any(a<=b['start_tick'] and b['end_tick']<=z for a,z in quiet)
+        if b['silent_bar']:
+            b['vocal_ticks'] = 0
+            b['full'] = False
+    def falling(x,y):
+        return (x['accompaniment_rms']>.01 and y['accompaniment_rms']<x['accompaniment_rms']*.42
+                or x['drum_ratio']>=.32 and x['drum_rms']>=.04 and y['drum_ratio']<=.14
+                and y['drum_rms']<x['drum_rms']*.4)
+    def change(x,y):
+        return (x['leader'] and y['leader'] and x['leader']!=y['leader'] or
+                {x['style'],y['style']}=={'picking','strum'})
+    sung = [i for i,b in enumerate(bars) if b['vocal_ticks']>=GRID]
+    for k,i in enumerate(sung[1:],1):
+        j = sung[k-1]
+        left,right = bars[j],bars[i]
+        gap = bars[j+1:i]
+        if any(b['silent_bar'] for b in gap) or any(
+                left['start_tick']<=a and z<=right['end_tick'] and z-a>=left['end_tick']-left['start_tick']
+                for a,z in quiet):
+            reason = 'stop'
+        elif sum(b['vocal_ticks']==0 and not b.get('pickup') for b in gap)>=3:
+            reason = 'long_interlude'
+        elif k+1<len(sung) and sung[k+1]==i+1 and falling(left,right) and falling(left,bars[i+1]):
+            reason = 'energy_drop'
+        elif (k+1<len(sung) and sung[k+1]==i+1 and change(left,right)
+              and (right['leader'],right['style'])==(bars[i+1]['leader'],bars[i+1]['style'])
+              and (k==1 or not change(bars[sung[k-2]],left))):
+            reason = 'texture_change'
+        else:
+            continue
+        right['reset_before'] = reason
+
+
 def _groups(bars):
     # 乐句边界优先。间奏跨过后继续累计完整的演唱小节。
     group = []
@@ -71,7 +129,8 @@ def _groups(bars):
     for b in bars:
         if b["vocal_ticks"] < GRID:
             continue
-        if full >= 4 and (full >= 6 or not b["phrase"] or b["phrase"] != group[-1]["phrase"]):
+        if group and (b.get('reset_before') or full>=4 and
+                      (full>=6 or not b["phrase"] or b["phrase"]!=group[-1]["phrase"])):
             yield group
             group, full = [], 0
         group.append(b)
@@ -163,13 +222,25 @@ def _select(sections, patterns):
 
 def plan_form(source):
     bars = _features(source)
+    modern = uses_shared_plan(source.binding.get('accompaniment_policy_version'))
+    if modern:
+        _boundaries(source,bars)
     groups = list(_groups(bars))
     sections = _describe(groups)
     steady = source.accepted_vocal_project.get("timing", {}).get("steady_tempo_bpm")
     bpm = round(steady or median(b["bpm"] for b in bars), 3)
     meter = Counter(b["meter"] for b in bars).most_common(1)[0][0]
     patterns = for_meter(meter, bpm)
-    path = _select(sections, patterns)
+    if modern:
+        # 各段独立启动动态规划。完整小节数、主型集合与切换次数同时归零。
+        breaks = [0]+[i for i,g in enumerate(groups) if i and g[0].get('reset_before')]+[len(groups)]
+        path = ()
+        for part,(a,z) in enumerate(zip(breaks,breaks[1:])):
+            path += _select(sections[a:z],patterns)
+            for i in range(a,z):
+                sections[i].update(part=part,reset_before=groups[i][0]['reset_before'])
+    else:
+        path = _select(sections, patterns)
     last = path[0] if path else patterns[0].id
     for i, (key, g, rows) in enumerate(zip(path, sections, groups), 1):
         g.update(main_pattern=key, section_id=f"vocal_{i:03}")
@@ -187,7 +258,8 @@ def plan_form(source):
         rate = max(b["bpm"], bpm) if main.id == "P4_SLOW_FLOW_16" else bpm
         b["pattern_id"] = adapt_pattern(main, b["meter"], rate).id
     return dict(bpm=bpm, primary_meter=meter, main_patterns=list(dict.fromkeys(path)) or [last],
-                macro_switches=sum(a != b for a, b in zip(path, path[1:])), sections=sections,
+                macro_switches=sum(a!=b and not sections[i].get('reset_before')
+                                   for i,(a,b) in enumerate(zip(path,path[1:]),1)), sections=sections,
                 bar_assignments=bars)
 
 

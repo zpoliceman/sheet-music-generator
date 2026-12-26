@@ -1,7 +1,9 @@
 """从已验收的演奏时轴生成钢琴伴奏。只改钢琴候选，不回写输入工程。"""
 from __future__ import annotations
 
-from accompaniment_policy import active, enabled
+from accompaniment_policy import (has_motifs, MOTIF_FIELDS, active, enabled, lead_priority, verified_motif,
+                                  uses_precise_plan, uses_shared_plan, uses_transcribed_strum)
+from instrumental_entry_gate import lead_window
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import asdict, dataclass
@@ -36,6 +38,10 @@ class PianoArrangement:
     profile: str = PROFILE
     version: int = 2
 
+    @property
+    def piano_original_v38(self):
+        return self.form_plan.get('piano_original_v38')
+
     def to_dict(self):
         return asdict(self)
 
@@ -67,8 +73,18 @@ def _vocal_part(source, plan, bass, shapes, vocals):
                                source.harmony_v2["measures"], strict=True):
         if b["vocal_ticks"] < GRID:
             continue
+        if b.get('source_channel'):
+            continue
         pattern = load_patterns()[b["pattern_id"]]
-        actions = realize_bar(bar, harmony["events"], pattern, thin=b["thin"], bpm=plan["bpm"])
+        # The pickup has an execution index but no printed bar number. Count
+        # four-bar accompaniment accents from the first complete bar.
+        pattern_bar = bar
+        if (has_motifs(source.binding) and source.actual_measure_timeline[0].get("pickup")
+                and not bar.get("pickup")):
+            pattern_bar = dict(bar, number=bar["number"] - 1)
+        modern = uses_shared_plan(source.binding.get('accompaniment_policy_version'))
+        actions = realize_bar(pattern_bar, harmony["events"], pattern, thin=b["thin"], bpm=plan["bpm"],
+                              progressive=modern)
         singing = [n for n in vocals if n["start_tick"] < b["end_tick"]
                    and n["start_tick"] + n["duration_ticks"] > b["start_tick"]]
         for action in actions:
@@ -90,6 +106,12 @@ def _vocal_part(source, plan, bass, shapes, vocals):
                 active = [n["pitch_midi"] for n in singing if n["start_tick"] <= t <
                           n["start_tick"] + n["duration_ticks"]]
                 pitches = right_pitches(token, c, shapes[key], active, thin=b["thin"])
+                if modern and active:
+                    safe = [p for p in pitches if all(abs(p-v)>1 for v in active)]
+                    if not safe:
+                        safe = sorted((p for p in range(55,77) if p%12 in pitch_classes(c)
+                                       and all(abs(p-v)>1 for v in active)),key=lambda p:abs(p-pitches[0]))[:1]
+                    pitches = tuple(safe) or pitches[:1]
                 role = "accompaniment"
             levels = velocities(b, len(pitches), bass=hand == "left", strong=action["strong"])
             for p, v in zip(pitches, levels):
@@ -120,6 +142,11 @@ def _strums(source, section, chords, bars, bass, shapes):
         pitches = right_pitches("T" if direction == "down" else "D", c, shapes[key])
         levels = velocities(b, len(pitches), sweep=direction, strong=strong)
         meta = dict(sweep=direction, source_id=r["id"], strong=strong)
+        if uses_transcribed_strum(getattr(source,'binding',{}).get('accompaniment_policy_version')):
+            if (r['section_id']!=sid or r['chord_id']!=key or end-t!=r['action_span_ticks']
+                    or source.binding['effective_gate_digest']!=r['effective_gate_digest']):
+                raise ValueError('钢琴扫弦与吉他动作或有效门控不符')
+            meta.update(action_span_ticks=end-t,effective_gate_digest=r['effective_gate_digest'])
         for p, v in zip(pitches, levels):
             notes.append(_note(c, b, sid, "right", "strum", p, t, end, v, **meta))
         if key != previous or strong:
@@ -130,7 +157,7 @@ def _strums(source, section, chords, bars, bass, shapes):
     return notes
 
 
-def _lead_rows(source, section, chords, decisions):
+def _lead_rows(source, section, chords, decisions, *, keep=None):
     """从多音分析的主音事件取原音高，沿用已核对的重音。保留被同格筛选的来源。"""
     sid, gate, clock = section["section_id"], source.gate, source.clock
     arr = source.instrumental_arrangement_v2
@@ -145,35 +172,57 @@ def _lead_rows(source, section, chords, decisions):
         rows = [dict(n, event_id=n["polyphonic_event_id"], start_seconds=n["source_start_seconds"],
                      end_seconds=n["source_end_seconds"]) for n in aligned.values() if n["section_id"] == sid]
     slots = {}
+    modern = source.polyphonic_ir.get("voice_policy_version") == "3.3"
+    precise = uses_precise_plan(source.binding.get('accompaniment_policy_version'))
+    if precise:
+        from accompaniment_plan_v39 import lead_onset
     for r in sorted(rows, key=lambda n: n["start_seconds"]):
         eid, sec = r["event_id"], r["start_seconds"]
         verified = bool(r.get("verified_attack", aligned.get(eid, {}).get("verified_attack")))
         accent = bool(ref.get(eid, {}).get("melody_accent") or r.get("melody_accent"))
         info = dict(section_id=sid, source_id=eid, melody_accent=accent)
-        allowed = next((g for g in gate["allowed_onset_intervals"] if g.get("section_id", sid) == sid
+        if modern:
+            info.update({k:r[k] for k in MOTIF_FIELDS if k in r})
+        allowed = next((g for g in gate["allowed_onset_intervals"] if not g.get("motif_id") and g.get("section_id", sid) == sid
                         and g.get("start_seconds", clock.seconds(g["start_tick"])) <= sec
                         < g.get("end_seconds", clock.seconds(g["end_tick"]))), None)
+        if modern and verified_motif(r):
+            allowed = lead_window(gate["allowed_onset_intervals"],r,sec)
+        if 'timeline_v38' in gate:
+            voice = source.accompaniment_v38['plan']['voice']
+            fill = any(eid in s.get('fill_refs',()) for s in source.pure_strum_sections)
+            if not fill and any(n['kind']=='wordless_vocal' and n['start_tick']<=clock.tick(sec)<n['end_tick'] for n in voice):
+                decisions.append(dict(info,reason='vocal_protection'))
+                continue
         if not allowed:
             decisions.append(dict(info, reason="outside_gate"))
             continue
-        t = nearest_onset_slot(clock, sec, bars, allowed, starts)
+        t = (lead_onset(gate,clock,bars,section,r,verified=verified,starts=starts) if precise else
+             nearest_onset_slot(clock,sec,bars,allowed,starts))
         opened = gate.get("lead_opened_intervals", ())
         if (t is None or not section["start_tick"] <= t < section["end_tick"] or _blocked(gate, t)
+                or (not precise and modern and verified_motif(r) and abs(clock.tick(sec)-t) > GRID/2 + 1.e-6)
                 or (not verified and (_contains(opened, t, sid) or any(
                     g.get("section_id", sid) == sid and g.get("start_seconds", float("inf")) <= sec
                     < g.get("end_seconds", 0) for g in opened)))):
             decisions.append(dict(info, reason="no_verified_slot"))
             continue
+        if keep is not None and not keep(r,t,verified):
+            decisions.append(dict(info,reason='source_replacement',tick=t))
+            continue
         chord = _contains(chords, t)
         limit = min([section["end_tick"], source.score_end_tick] +
                     [g["start_tick"] for g in gate["rest_intervals"] if g["start_tick"] > t])
-        if t + GRID > limit or (chord and chord["end_tick"] - chord["start_tick"] < GRID):
+        if t + GRID > limit or (chord and chord["end_tick"] - chord["start_tick"] < GRID
+                                and not (modern and verified_motif(r))):
             decisions.append(dict(info, reason="short_window", tick=t))
             continue
         duration = max(1, round((clock.tick(r["end_seconds"]) - t) / GRID))
         end = min(t + GRID * duration, limit)
         score = (accent, verified, eid in ref, aligned.get(eid, {}).get("voice_weight", r.get("rel_e", 0)),
                  -abs(t - clock.tick(sec)))
+        if modern:
+            score = (lead_priority(r), *score)
         row = dict(info, source_pitch_midi=r["pitch_midi"], source_start_seconds=sec, verified_attack=verified,
                    on_tick=t, written_end_tick=end, measure=bisect_right(starts, t))
         if t in slots:
@@ -207,7 +256,7 @@ def _pace_leads(rows, clock, decisions):
                 return (not repeated, n["verified_attack"], n["written_end_tick"] - n["on_tick"],
                         n["on_tick"] % 240 == 0, i)
 
-            options = [i for i, n in enumerate(recent) if not n["melody_accent"]]
+            options = [i for i, n in enumerate(recent) if not n["melody_accent"] and not verified_motif(n)]
             if options:
                 victim = recent[min(options, key=value)]
                 kept.remove(victim)
@@ -241,12 +290,13 @@ def _motion_pitches(chord, base, token, notes, t, end):
     return sorted(options, key=lambda p: (p % 12 != target, p < 48, abs(p-base-9), p))
 
 
-def _instrument(source, section, chords, bars, bass, decisions):
+def _instrument(source, section, chords, bars, bass, decisions, *, keep=None):
     sid, gate = section["section_id"], source.gate
-    rows = _lead_rows(source, section, chords, decisions)
+    rows = _lead_rows(source, section, chords, decisions,keep=keep)
     notes = []
     version = source.polyphonic_ir.get("voice_policy_version", "3.1")
-    octaves = melody_octaves(rows, source.clock, voice_policy_version=version)
+    octaves = melody_octaves(rows, source.clock, voice_policy_version=version,
+                                               precise=uses_precise_plan(source.binding.get('accompaniment_policy_version')))
     for i, (row, pitch) in enumerate(zip(rows, octaves)):
         t, end, accent = row["on_tick"], row["written_end_tick"], row["melody_accent"]
         b = bars[row["measure"] - 1]
@@ -260,6 +310,7 @@ def _instrument(source, section, chords, bars, bass, decisions):
         notes.append(melody)
         gap = source.clock.seconds(t) - source.clock.seconds(rows[i-1]["on_tick"]) if i else 1.
         if (not chord or not _texture(gate, t, sid) or end - t < 2 * GRID or gap < .19
+                or (verified_motif(row) and row["motif_role"] == "intra_beat_turn")
                 or source.clock.seconds(end) - source.clock.seconds(t) < .22
                 or chord["end_tick"] - t < GRID
                 or not (accent or t == chord["start_tick"])):
@@ -355,16 +406,69 @@ def build_candidates(source):
     vocals = main_vocals(source)
     bars = plan["bar_assignments"]
     chords = [c for c in source.chords if not silent(c)]
+    modern = uses_shared_plan(source.binding.get('accompaniment_policy_version'))
+    precise = uses_precise_plan(source.binding.get('accompaniment_policy_version'))
+    notes,decisions = [],[]
+    if modern:
+        from piano_original_v38 import material
+        notes,decisions = material(source,plan)
+        front = source.accompaniment_v38['plan'].get('foreground_phrases',())
+    if precise:
+        measured_onsets = {(n['on_tick'],n['pitch_midi']) for n in notes}
+        resolved_foreground = {n['source_ref'] for phrase in front for n in phrase['events']
+                              if any(p['source_id']==n['id'] for p in notes)}
+        meter_starts = [b['start_tick'] for b in bars]
+        from polyphonic_ir_v3 import NON_PITCHED_FAMILIES
+
+        def routed(tick):
+            return bars[bisect_right(meter_starts,tick)-1].get('source_channel') or _contains(front,tick)
+
+        def keep_lead(event,tick,verified):
+            if not routed(tick):
+                return True
+            family = event.get('family')
+            independent = (verified_motif(event) or event.get('rescue_verified') or
+                           verified and family not in (None,'guitar','piano','bass','other',*NON_PITCHED_FAMILIES))
+            return (independent and (tick,event['pitch_midi']) not in measured_onsets
+                    and 'lead_voice/'+event['event_id'] not in resolved_foreground)
     bass, shapes = bass_line(chords), voice_leading(chords, bars, vocals)
-    notes = _vocal_part(source, plan, bass, shapes, vocals)
+    notes.extend(_vocal_part(source, plan, bass, shapes, vocals))
     pure = {s["section_id"]: s for s in source.pure_strum_sections}
-    decisions = []
     for section in source.sections:
         sid = section["section_id"]
         if sid in pure:
             notes.extend(_strums(source, pure[sid], chords, bars, bass, shapes))
+            fill_ids = set(pure[sid].get('fill_ids',()))
+            if fill_ids:
+                keep = {n['polyphonic_event_id'] for n in source.instrumental_arrangement_v2[
+                    'pre_classification_leads'] if n['id'] in fill_ids}
+                fills = _instrument(source,section,chords,bars,bass,decisions)
+                notes.extend(n for n in fills if n['voice_role']=='melody' and n['source_id'] in keep)
+        elif precise:
+            for n in _instrument(source,section,chords,bars,bass,decisions,keep=keep_lead):
+                if n['voice_role']=='melody' or not routed(n['on_tick']):
+                    notes.append(n)
+        elif modern and all(b.get('source_channel') for b in bars
+                            if b['start_tick']<section['end_tick'] and section['start_tick']<b['end_tick']):
+            # 这一整段已由实奏接管，不再生成中间模板低音和原有密集主奏。
+            for r in source.polyphonic_ir['lead_voice']:
+                if r['section_id']==sid:
+                    tick = max(section['start_tick'],min(section['end_tick']-1,round(source.clock.tick(r['start_seconds']))))
+                    decisions.append(dict(source_id=r['event_id'],reason='source_replacement',
+                                          tick=tick,section_id=sid))
         else:
-            notes.extend(_instrument(source, section, chords, bars, bass, decisions))
+            for n in _instrument(source,section,chords,bars,bass,decisions):
+                if modern:
+                    b = bars[n['measure']-1]
+                    if b.get('source_channel') or _contains(front,n['on_tick']):
+                        if n.get('source_id'):
+                            decisions.append(dict(source_id=n['source_id'],reason='source_replacement',
+                                                  tick=n['on_tick'],section_id=sid))
+                        continue
+                notes.append(n)
+    if 'timeline_v38' in source.gate:
+        from accompaniment_plan_v38 import piano_allowed
+        notes = [n for n in notes if piano_allowed(source.gate,n)]
     notes.sort(key=_order)
     for i, n in enumerate(notes, 1):
         n["id"] = f"pn_{i:06}"
@@ -372,7 +476,8 @@ def build_candidates(source):
                  if n["on_tick"] < r["start_tick"] < n["written_end_tick"]]
         if rests:
             n["key_up_tick"] = n["written_end_tick"] = min(rests)
-    _articulate(notes, source)
+    if not modern:
+        _articulate(notes, source)
     return notes, plan, decisions
 
 
@@ -388,7 +493,10 @@ def _pedal_chords(source, bars):
             if section:
                 style = "syncopated" if section["section_id"] in pure else "arpeggio"
             else:
-                style = load_patterns()[bars[c["measure"] - 1]["pattern_id"]].pedal
+                bar = bars[c['measure']-1]
+                channel = bar.get('source_channel')
+                style = ('syncopated' if channel=='guitar_strum' else 'arpeggio' if channel else
+                         load_patterns()[bar['pattern_id']].pedal)
             # 长和声按大拍换踩，同一和弦跨小节也释放上一轮余音。
             meter = bars[c["measure"] - 1]["meter"]
             pulse = {"6/8": 720, "3/4": 1440}.get(meter, 960)
@@ -478,7 +586,8 @@ def _repair(step, notes, error, source, chords):
         bar = source.actual_measure_timeline[right[0]["measure"] - 1]
         if (split + GRID <= min(n["written_end_tick"] for n in right) and split + GRID <= bar["end_tick"]
                 and (not c or split + GRID <= c["end_tick"]) and not _contains(source.sections, split)
-                and not _blocked(source.gate, split)):
+                and not _blocked(source.gate, split)
+                and not _contains(source.gate.get('lead_opened_intervals',[]),split)):
             for n in right[:-1]:
                 n["key_up_tick"] = min(n["key_up_tick"], tick + GRID // 2)
             right[-1].update(on_tick=split, key_up_tick=max(split + 1, right[-1]["key_up_tick"]))
@@ -490,7 +599,7 @@ def _repair(step, notes, error, source, chords):
             if inners:
                 for n in inners:
                     notes.remove(n)
-            else:
+            elif not verified_motif(melody):
                 p = melody["pitch_midi"]
                 melody["pitch_midi"] = min(range(60 + p % 12, 85, 12), key=lambda q: abs(q - target))
         elif right and right[0].get("sweep") and len(right) > 1:
@@ -515,7 +624,23 @@ def _repair(step, notes, error, source, chords):
                         notes.remove(n)
 
 
-def _finger(notes, clock):
+def release_physical_keys(notes,clock,sections=None):
+    """同一琴键即使换手重击也要回弹。演唱段保留原有奏法。"""
+    previous = {}
+    for n in sorted(notes,key=lambda x:x['on_tick']):
+        pitch = n['pitch_midi']
+        last = previous.get(pitch)
+        if last and (sections is None or last['section_id'] in sections):
+            limit = floor(clock.tick(clock.seconds(n['on_tick'])-.042))
+            if limit<=last['on_tick']:
+                raise ValueError('同键两次起音间隔不足以回弹')
+            last['key_up_tick'] = min(last['key_up_tick'],limit)
+        previous[pitch] = n
+
+
+def _finger(notes, clock, source=None):
+    if source is not None and uses_transcribed_strum(source.binding.get('accompaniment_policy_version')):
+        release_physical_keys(notes,clock,{s['section_id'] for s in source.sections})
     return solve_fingering(notes, clock, profile=PROFILE, beam_width=128)
 
 
@@ -564,11 +689,13 @@ def _alternatives(step, local, problem, source, chords):
             yield stripped
         # 只选真正造成拥挤的短弱音，按来源编号保留删音记录。
         for weak in sorted(leads, key=lambda n: (n.get("verified_attack", False), -n["on_tick"])):
-            if weak["melody_accent"] or weak["written_end_tick"] - weak["on_tick"] > 2 * GRID:
+            if verified_motif(weak) or weak["melody_accent"] or weak["written_end_tick"] - weak["on_tick"] > 2 * GRID:
                 continue
             yield [dict(n) for n in local if n["hand"] != hand or n["on_tick"] != weak["on_tick"]]
     if step == 8:
         for lead in reversed(leads):
+            if verified_motif(lead):
+                continue
             p = lead["pitch_midi"]
             for q in (p - 12, p + 12):
                 if not 60 <= q <= 84:
@@ -577,7 +704,7 @@ def _alternatives(step, local, problem, source, chords):
                        if n["voice_role"] != "inner" or n["on_tick"] != lead["on_tick"]]
 
 
-def _latest_release(local, trial, clock, tick):
+def _latest_release(local, trial, clock, tick, source=None):
     """二分查找足够的最小松键提前量，防止长音被缩成很短的触键。"""
     old = {n["id"]: n["key_up_tick"] for n in local}
     moved = [(n, n["key_up_tick"]) for n in trial if n["key_up_tick"] < old[n["id"]]]
@@ -593,7 +720,7 @@ def _latest_release(local, trial, clock, tick):
         mid = (hi + lo) // 2
         apply(mid)
         try:
-            _finger(trial, clock)
+            _finger(trial, clock, source)
         except FingeringError as exc:
             if exc.tick <= tick:
                 hi = mid
@@ -618,13 +745,13 @@ def _fix(notes, problem, source, chords, log):
             if not diff:
                 continue
             try:
-                _finger(trial, source.clock)
+                _finger(trial, source.clock, source)
             except FingeringError as exc:
                 if exc.tick <= tick:
                     reason = exc.code
                     continue
             if step in (5, 6):
-                _latest_release(local, trial, source.clock, tick)
+                _latest_release(local, trial, source.clock, tick, source)
                 diff = _changes(local, trial)
                 if not diff:
                     continue
@@ -638,6 +765,9 @@ def _fix(notes, problem, source, chords, log):
 
 
 def solve_candidates(source, notes, plan, decisions=()):
+    if uses_shared_plan(source.binding.get('accompaniment_policy_version')):
+        from piano_original_v38 import solve
+        return solve(source,notes,plan,decisions)
     if enabled(source.binding) and any(n.get("waltz") for n in notes):
         return _solve_waltz(source, notes, plan, decisions)
     return _solve_original(source, notes, plan, decisions)
@@ -656,7 +786,7 @@ def _solve_original(source, notes, plan, decisions=()):
     seen = set()
     while True:
         try:
-            played = _finger(work, source.clock)
+            played = _finger(work, source.clock, source)
         except FingeringError as exc:
             problem = dict(tick=exc.tick, hand=exc.hand, code=exc.code, detail=exc.detail)
         else:
@@ -689,7 +819,12 @@ def _solve_original(source, notes, plan, decisions=()):
 
 
 def arrange_piano_v2(source):
-    return solve_candidates(source, *build_candidates(source))
+    result = solve_candidates(source, *build_candidates(source))
+    if 'timeline_v38' in source.gate:
+        from accompaniment_plan_v38 import piano_allowed
+        if any(not piano_allowed(source.gate,n) for n in result.notes):
+            raise ValueError('钢琴调整后出现门控外起音')
+    return result
 
 def _rebuild_motion(work, measure, size, chords, source):
     """保留全部正式低音，按和声窗重算弱拍及实按上界。"""
@@ -720,7 +855,7 @@ def _waltz_trial(source, work, bands, clear, dry):
             n["key_up_tick"] = n["written_end_tick"]
     _articulate(trial, source)
     try:
-        played = _finger(trial, source.clock)
+        played = _finger(trial, source.clock, source)
     except FingeringError as exc:
         return dict(tick=exc.tick, hand=exc.hand, code=exc.code), None
     pedal = plan_pedal(played, bands, source.clock, gate=source.gate, rest_intervals=clear+dry)

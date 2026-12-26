@@ -39,9 +39,14 @@ POLICY = {**POLICY_V3, 'version': 4, 'meter_hypothesis_version': 2}
 POLICY_V4 = deepcopy(POLICY)
 POLICY = {**POLICY_V4, 'version': 5, 'triple_downbeat_coverage': True}
 
+POLICY_V5 = deepcopy(POLICY)
+POLICY_V6 = {**deepcopy(POLICY_V5), 'version': 6, 'grouping_version': 4,
+             'preserve_short_bars': True, 'regroup_on_local_half_bar_conflict': True}
+POLICY = POLICY_V6
+
 
 def supported_policy(value):
-    return value in (POLICY_V1, POLICY_V2, POLICY_V3, POLICY_V4, POLICY)
+    return value in (POLICY_V1, POLICY_V2, POLICY_V3, POLICY_V4, POLICY_V5, POLICY_V6)
 
 
 def normalize(values):
@@ -298,42 +303,92 @@ def pulse_grid_support(arrays, seconds, policy):
 
 def decide_joint(parent, arrays, policy=None):
     """Only anonymous source observations enter this decision, never lyrics or reference answers."""
-    policy = policy or POLICY
+    policy = POLICY if policy is None else policy
     if not supported_policy(policy):
         raise ValueError('未知联合节拍策略。')
-    if policy in (POLICY_V3, POLICY_V4, POLICY):
-        from source_meter_hypotheses import apply_comparison
-        result = decide_joint(parent, arrays, policy=POLICY_V2)
-        result['joint_rhythm']['policy'] = deepcopy(policy)
-        tracks = None
-        if policy == POLICY:
-            from first_generation_meter import evidence_tracks
-            path = Path(parent['evidence_path'])
-            if sha256(path) != parent['evidence_sha256'] or sha256(path.with_suffix('.npz')) != parent['evidence_array_sha256']:
-                raise ValueError('分段覆盖所需的原声证据已改变')
-            with np.load(path.with_suffix('.npz'), allow_pickle=False) as raw:
-                tracks = evidence_tracks(read_json(path), raw)
-        return apply_comparison(result, arrays, policy['meter_hypothesis_version'],
-                                coverage_tracks=tracks, legacy=policy != POLICY)
+    if policy in (POLICY_V1, POLICY_V2):
+        return _joint_phases(parent, arrays, policy)
+    from source_meter_hypotheses import apply_comparison
+    tracks = None
+    if policy.get('triple_downbeat_coverage'):
+        from first_generation_meter import evidence_tracks
+        path = Path(parent['evidence_path'])
+        if sha256(path) != parent['evidence_sha256'] or sha256(path.with_suffix('.npz')) != parent['evidence_array_sha256']:
+            raise ValueError('分段覆盖所需的原声证据已改变')
+        with np.load(path.with_suffix('.npz'), allow_pickle=False) as raw:
+            tracks = evidence_tracks(read_json(path), raw)
+    # v3 至 v5 仍在第二版相位决定完成后比较三拍与四拍。
+    result = _joint_phases(parent, arrays, policy if policy == POLICY_V6 else POLICY_V2, tracks)
+    result['joint_rhythm']['policy'] = deepcopy(policy)
+    return apply_comparison(result, arrays, policy['meter_hypothesis_version'],
+                            coverage_tracks=tracks, legacy=not policy.get('triple_downbeat_coverage'))
+
+
+def _phase_scores(arrays, seconds, labels, policy):
+    windows = []
+    for first in range(0, len(seconds), policy['window_beats']):
+        last = min(len(seconds), first + policy['window_beats'])
+        if last - first < policy['minimum_window_beats']:
+            continue
+        options = [phase_window(arrays, seconds, labels, first, last, j, policy) for j in range(4)]
+        windows.append({'start_index': first, 'end_index': last, 'start_seconds': float(seconds[first]),
+                        'end_seconds': float(seconds[last - 1]), 'options': options})
+    total = [sum(w['options'][j]['score'] * (w['end_index'] - w['start_index']) for w in windows) /
+             max(1, sum(w['end_index'] - w['start_index'] for w in windows)) for j in range(4)]
+    return windows, total
+
+
+def _half_bar_conflict(windows, rotation, margin):
+    opposite = (rotation + 2) % 4
+    for window in windows:
+        options = window['options']
+        best = max(options, key=lambda row: row['score'])
+        if best['rotation'] == opposite and best['score'] - options[rotation]['score'] >= margin:
+            return True
+    return False
+
+
+def _regrouped_coverage(previous, beats, arrays, tracks):
+    # 更新分组影响的窗口。已经由首尾补证解决的范围及独立的尾部问题继续沿用。
+    from first_generation_meter import _coverage
+    coverage = deepcopy(previous)
+    fresh = _coverage(beats, arrays, tracks, coverage['full_audio_duration_seconds'])
+    outstanding = {r['start_seconds'] for r in coverage['issues'] if r['kind'] == 'source_window_unresolved'}
+    resolved = {w['start_seconds'] for w in coverage['windows'] if w['issues']} - outstanding
+    coverage['windows'] = fresh['windows']
+    coverage['issues'] = [r for r in fresh['issues'] if r['kind'] == 'source_window_unresolved'
+                          and r['start_seconds'] not in resolved] + [
+                              r for r in coverage['issues'] if r['kind'] != 'source_window_unresolved']
+    coverage['status'] = 'needs_review' if coverage['issues'] else 'supported'
+    return coverage
+
+
+def _joint_phases(parent, arrays, policy, tracks=None):
     validate_observations(parent, arrays)
     previous = parent['result']
     candidates = []
+    regrouped = {}
     for candidate in previous['candidates']:
         seconds = np.array([b['seconds'] for b in candidate['clock']['beats']], float)
         labels = np.array([b['beat'] - 1 for b in candidate['clock']['beats']], int)
         if len(seconds) < 16 or np.any(np.diff(seconds) <= 0):
             raise ValueError('联合拍序候选不足或逆序。')
-        windows = []
-        for first in range(0, len(seconds), policy['window_beats']):
-            last = min(len(seconds), first + policy['window_beats'])
-            if last - first < policy['minimum_window_beats']:
-                continue
-            options = [phase_window(arrays, seconds, labels, first, last, j, policy) for j in range(4)]
-            windows.append({'start_index': first, 'end_index': last, 'start_seconds': float(seconds[first]),
-                            'end_seconds': float(seconds[last - 1]), 'options': options})
-        total = [sum(w['options'][j]['score'] * (w['end_index'] - w['start_index']) for w in windows) /
-                 max(1, sum(w['end_index'] - w['start_index'] for w in windows)) for j in range(4)]
+        windows, total = _phase_scores(arrays, seconds, labels, policy)
+        # 只用局部反相触发复核。真正切分仍须通过两端声学证据、三小节上下文和路径代价。
+        short = policy.get('preserve_short_bars') and np.any((labels[:-1] == 1) & (labels[1:] == 0))
+        if (policy.get('regroup_on_local_half_bar_conflict') and not short
+                and _half_bar_conflict(windows, int(np.argmax(total)), policy['phase_margin'])):
+            from source_meter_bar_groups import group_fixed_pulses
+            grouping = group_fixed_pulses(seconds, arrays, tracks, version=policy['grouping_version'])
+            if grouping['short_bars'] and grouping['status'] == 'supported':
+                regrouped[candidate['candidate_index']] = grouping
+                labels = np.array([b['beat'] - 1 for b in grouping['beats']], int)
+                windows, total = _phase_scores(arrays, seconds, labels, policy)
+                short = True
         rank = sorted(range(4), key=lambda j: (-total[j], j))
+        if short:
+            # 旋转仅作反证。保留第 2 拍到第 1 拍的实际边界，分差仍与最强的其他相位比较。
+            rank = [0] + [j for j in rank if j != 0]
         rotation = rank[0]
         bp = expit(np.asarray(arrays['beat_logits']).reshape(-1))
         pulse = float(np.mean(sample(np.arange(len(bp)) / 50., bp, seconds)))
@@ -353,7 +408,14 @@ def decide_joint(parent, arrays, policy=None):
         chosen = max(candidates, key=lambda c: (c['unit_eligible'], c['unit_score']))
     original = next(c for c in previous['candidates'] if c['candidate_index'] == chosen['candidate_index'])
     clock = deepcopy(original['clock'])
-    clock['beats'] = [dict(b, beat=(b['beat'] - 1 + chosen['rotation']) % 4 + 1) for b in clock['beats']]
+    coverage = previous['coverage']
+    grouping = regrouped.get(chosen['candidate_index'])
+    if grouping:
+        for beat, revised in zip(clock['beats'], grouping['beats'], strict=True):
+            beat['beat'] = revised['beat']
+        coverage = _regrouped_coverage(coverage, clock['beats'], arrays, tracks)
+    elif chosen['rotation']:
+        clock['beats'] = [dict(b, beat=(b['beat'] - 1 + chosen['rotation']) % 4 + 1) for b in clock['beats']]
     local = []
     for w in chosen['windows']:
         options = sorted(w['options'], key=lambda row: -row['score'])
@@ -371,7 +433,7 @@ def decide_joint(parent, arrays, policy=None):
     issues = ([] if unit['status'] == 'selected' else [{'kind': 'joint_pulse_unit_needs_review'}]) + local
     if chosen['phase_margin'] < policy['phase_margin']:
         issues.append({'kind': 'joint_whole_song_bar_phase_needs_review', 'margin': chosen['phase_margin']})
-    issues.extend(deepcopy(previous['coverage']['issues']))
+    issues.extend(deepcopy(coverage['issues']))
     result = deepcopy(previous)
     result.update(status='passed' if not issues else 'needs_review', issues=issues,
                   notation_level=unit, selected_candidate_index=chosen['candidate_index'],
@@ -384,13 +446,25 @@ def decide_joint(parent, arrays, policy=None):
                                 'continuous_pulse_times_changed': False,
                                 'drum_and_vocal_models_are_correlated_views': True,
                                 'model_scores_are_not_accuracy_probabilities': True})
+    if policy.get('preserve_short_bars'):
+        if grouping:
+            result['coverage'] = coverage
+            result['joint_rhythm']['regrouping'] = grouping
+        # 旧候选有时只在拍点上保存了边界。以实际输出为准，沿用能匹配的端点证据。
+        source = grouping or original.get('grouping', {})
+        evidence = {bar['end_index']: bar for bar in source.get('short_bars', [])}
+        beats = clock['beats']
+        result['bar_first_beat']['local_short_bars'] = [
+            deepcopy(evidence[i]) if i in evidence else
+            dict(start_index=i - 2, end_index=i, start_seconds=beats[i - 2]['seconds'], end_seconds=beats[i]['seconds'])
+            for i in range(2, len(beats))
+            if (beats[i - 2]['beat'], beats[i - 1]['beat'], beats[i]['beat']) == (1, 2, 1)]
     return result
 
 
 
 def replay_parent(path, binding):
-    from first_generation_source import read_bound_evidence, _replay_decision
-    from first_generation_meter import POLICY as FIRST_POLICY
+    from first_generation_source import read_bound_evidence, replay_initial_decision
     path = Path(path)
     bound = read_json(path)
     read_bound_evidence(bound['evidence_path'], binding)
@@ -403,7 +477,7 @@ def replay_parent(path, binding):
     if bound['version'] == 2:
         from first_generation_tail import replay_tail_decision
         return replay_tail_decision(path, binding)
-    return deepcopy(_replay_decision(str(path), sha256(path), json.dumps(binding, sort_keys=True, ensure_ascii=False), fingerprint(FIRST_POLICY)))
+    return replay_initial_decision(path, binding)
 
 
 def make_joint_bound(parent_path, parent, evidence_path, result):

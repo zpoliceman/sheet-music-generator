@@ -71,6 +71,20 @@ class PhysicalTests(unittest.TestCase):
                         solve_fingering(rows, self.clock)
                     self.assertEqual(failure.exception.tick, tick)
 
+    def test_left_palm_matches_serialized_python311_value(self):
+        # The on-disk coordinate depends on pitch-ordered, left-to-right addition.
+        expected = 490.9805555566666
+        chord = [note(p, finger=f, fixed_finger=f) for p, f in ((51, 5), (58, 2), (60, 1))]
+        for rows in (chord, chord[::-1]):
+            with self.subTest(order=[n["pitch_midi"] for n in rows]):
+                played = solve_fingering(rows, self.clock)
+                self.assertEqual([n["palm_x_mm"] for n in played], [expected] * 3)
+                # Give the independent validator no suggested palm position.
+                audit = validate_playability(rows, self.clock)
+                self.assertTrue(audit["valid"], audit["errors"])
+                position, = audit["hand_positions"]
+                self.assertEqual(position["palm_x_mm"], expected)
+
     def test_keyboard_geometry_and_range(self):
         self.assertEqual(set(KEYBOARD), set(range(21, 109)))
         white = [k for k in KEYBOARD.values() if not k.is_black]

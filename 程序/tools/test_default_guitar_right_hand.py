@@ -360,7 +360,7 @@ class ArrangementTests(unittest.TestCase):
             s['sections'].append(dict(kind='vocal',start_tick=960,start_seconds=1.,end_tick=1920,end_seconds=2.))
             p['arrangements']['guitar']['notes']=[note(960,section='vocal',finger=0)]
             p['shared_analysis']=refresh_shared(s,v,(cache.parent,))
-            finish_generated_guitar(p,folder,folder)
+            finish_generated_guitar(p,folder,folder,voice_policy_version='3.2')
             guitar = p['arrangements']['guitar']
             self.assertEqual(guitar['default_right_hand_plan']['version'],2)
             self.assertTrue(guitar['default_pattern_actions'])

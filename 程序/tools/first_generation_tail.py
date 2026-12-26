@@ -132,12 +132,11 @@ def apply_tail_evidence(parent_result, observation):
 
 def _parent(path, binding):
     # 尾段原声局部补证：新增重放原决定，允许其保留尾部未决，不接受裸passed或二次补证套娃。
-    from first_generation_source import _replay_decision
-    from first_generation_meter import POLICY as PARENT_POLICY
+    from first_generation_source import replay_initial_decision
     path=Path(path).resolve()
     if read_json(path).get('version') != 1:
         raise ValueError('尾部补证只接受原始首次拍轴决定')
-    return deepcopy(_replay_decision(str(path),sha256(path),json.dumps(binding,sort_keys=True,ensure_ascii=False),fingerprint(PARENT_POLICY)))
+    return replay_initial_decision(path, binding)
 
 
 def build_tail_decision(parent_path, binding, dependencies):

@@ -51,7 +51,12 @@ def finish_first_delivery(shared,vocal,arrangements,work,output,right_hand_plan=
     project_path=output/'project.json'
     prototype=read_json(project_path)
     def protected_music(p):
-        return fingerprint([p['accepted_vocal_project'], p['shared_analysis'],
+        from vocal_cleanup_v38 import predecessor
+        from accompaniment_observations_v38 import bindings
+        voice = p['accepted_vocal_project']
+        if 'vocal_cleanup_v38' in voice:
+            voice = predecessor(voice,bindings(p['shared_analysis']))
+        return fingerprint([voice, p['shared_analysis'],
                             {k:a for k,a in p['arrangements'].items() if k!='guitar'}])
     expected_music=protected_music(dict(accepted_vocal_project=vocal, shared_analysis=shared,
                                         arrangements=arrangements))

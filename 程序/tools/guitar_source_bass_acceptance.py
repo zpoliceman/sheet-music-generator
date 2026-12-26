@@ -5,21 +5,20 @@ from copy import deepcopy
 import hashlib
 import json
 import numpy as np
-from accompaniment_analysis import SongClock
+from accompaniment_analysis import Features, HIGH_MIDI, LOW_MIDI, SongClock
 from guitar_capo import capo_at
 
-# 吉他编配规则闭环修复：修改低声部身份策略，旧仅看role的门槛失效，必须重验真实弦品音区。
-# POLICY = {'version': 1, 'minimum_interval_seconds': .15,
-# 慢拍单位与两曲最小修订：修改差分版本，逐身份检查新增前沿／尾音；保留旧阈值，旧验收需重放。
-# POLICY = {'version': 2, 'minimum_interval_seconds': .15,
-POLICY = {'version': 3, 'minimum_interval_seconds': .15,
-          'old_relative_support_at_least': .65, 'new_relative_support_below': .25,
-          'bass_low_midi': 24, 'bass_high_midi': 59,
-          'attack_skip_seconds': .02, 'attack_window_seconds': .25,
-          'upper_voice_maximum_string': 3, 'upper_voice_minimum_gap_semitones': 7,
-          'bass_identity_uses_physical_grip_and_original_low_voice': True}
-# 慢拍单位与两曲最小修订：新增历史原样重导的封存规则；只接收完整音乐摘要未变的旧v2，不用于新单位修订。
-LEGACY_POLICY = {**POLICY, 'version': 2}
+LEGACY_POLICY_V3 = {'version': 3, 'minimum_interval_seconds': .15,
+                    'old_relative_support_at_least': .65, 'new_relative_support_below': .25,
+                    'bass_low_midi': 24, 'bass_high_midi': 59,
+                    'attack_skip_seconds': .02, 'attack_window_seconds': .25,
+                    'upper_voice_maximum_string': 3, 'upper_voice_minimum_gap_semitones': 7,
+                    'bass_identity_uses_physical_grip_and_original_low_voice': True}
+LEGACY_POLICY_V2 = {**LEGACY_POLICY_V3, 'version': 2}
+LEGACY_POLICY = LEGACY_POLICY_V2
+POLICY = {**LEGACY_POLICY_V3, 'version': 4,
+          'minimum_window_rms': .0015, 'minimum_relative_rms': .015,
+          'reference_rms_percentile': 95}
 
 
 def _fingerprint(value):
@@ -108,6 +107,13 @@ def _current(rows, tick):
     return next((h for h in rows if h['start_tick'] <= tick < h['end_tick']), None)
 
 
+def _relative_bass_support(chroma, original_pc, candidate_pc):
+    peak = float(max(chroma))
+    old, new = float(chroma[original_pc]) / peak, float(chroma[candidate_pc]) / peak
+    conflict = (old >= POLICY['old_relative_support_at_least'] and new < POLICY['new_relative_support_below'])
+    return old, new, conflict
+
+
 def _added_sound_intervals(new_notes, original_notes):
     # 慢拍单位与两曲最小修订：新增一对一原音身份匹配，只剔除真实保留的同音发声交集；新增尾音同样必须受检。
     # 不能只比较起音而漏掉延长，也不能把旧和声音改判为低音后误报其完整旧时值为新增。
@@ -138,6 +144,29 @@ def _added_sound_intervals(new_notes, original_notes):
                                'retained_original_id': prior.get('id') if prior else None,
                                'interval_kind': 'added_sound' if prior else 'new_note'})
     return output
+
+
+def _bass_activity_frames(features):
+    times, rms = np.asarray(features.times), np.asarray(features.rms)
+    if times.ndim != 1 or not times.size or rms.shape != times.shape:
+        raise ValueError('低音帧时间与均方根幅度必须是一一对应的非空向量。')
+    if (any(array.dtype.kind not in 'fiu' or not np.isfinite(array).all() or np.any(array < 0)
+            for array in (times, rms)) or np.any(times[1:] <= times[:-1])):
+        raise ValueError('低音帧必须含有限的非负数值，帧时间必须严格递增。')
+    if isinstance(features, Features):
+        activations = np.asarray(features.activations)
+        if (activations.shape != (HIGH_MIDI - LOW_MIDI + 1, times.size)
+                or activations.dtype.kind not in 'fiu' or not np.isfinite(activations).all()
+                or np.any(activations < 0)):
+            raise ValueError('低音音高特征必须逐帧对齐，并含有限的非负数值。')
+
+    # 仅用达到绝对幅度下限的帧估计活跃参考值，贝斯只演奏几秒的曲目也能得到参考。
+    # 整轨低于下限时用最大幅度，保留可测底噪与全零帧的区别。
+    active_frames = rms[rms >= POLICY['minimum_window_rms']]
+    reference_rms = float(np.percentile(active_frames, POLICY['reference_rms_percentile'])
+                          if active_frames.size else rms.max())
+    tolerance = float(np.median(np.diff(times))) if times.size > 1 else 0.
+    return times, rms, reference_rms, tolerance
 
 
 def assess_changed_bass_source(project, baseline_project, bass_features=None):
@@ -266,7 +295,9 @@ def assess_changed_bass_source(project, baseline_project, bass_features=None):
             onset_rows.append(onset)
     rows.extend(onset_rows)
     # 吉他编配规则闭环修复：新增统一评估两类独立参照，窗口是实际新低音的发声部分而非标签总长度。
+    activity_frames, frame_error = None, None
     for row in rows:
+        row.update(source_bass_window_rms=None, source_bass_reference_rms=None, source_bass_active=None)
         if not row['actual_new_bass_attacks']:
             continue
         start, end = row['ticks']
@@ -286,23 +317,69 @@ def assess_changed_bass_source(project, baseline_project, bass_features=None):
         if bass_features is None:
             unresolved.append({'reason': 'bound_bass_features_required_for_changed_bass', 'ticks': [start, end]})
             continue
-        if (bass_features.source.get('sha256') != source_sha
-                or float(bass_features.source.get('offset_seconds', 0.)) != float(source.get('offset_seconds', 0.))):
+        feature_source = getattr(bass_features, 'source', None)
+        try:
+            source_offset = float(source.get('offset_seconds', 0.))
+            bound_features = (isinstance(feature_source, dict) and feature_source.get('sha256') == source_sha
+                              and np.isfinite(source_offset)
+                              and float(feature_source.get('offset_seconds', 0.)) == source_offset)
+        except (TypeError, ValueError, OverflowError):
+            bound_features = False
+        if not bound_features:
             unresolved.append({'reason': 'bass_feature_source_sha_mismatch', 'ticks': [start, end]})
             continue
-        times = np.asarray(bass_features.times)
-        tolerance = float(np.median(np.diff(times))) if len(times) > 1 else 0.
-        if not len(times) or sa < float(times[0]) - tolerance or sb > float(times[-1]) + tolerance:
+        if activity_frames is None and frame_error is None:
+            try:
+                activity_frames = _bass_activity_frames(bass_features)
+            except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+                frame_error = str(exc)
+        if frame_error is not None:
+            unresolved.append({'reason': 'changed_bass_source_has_invalid_features', 'detail': frame_error,
+                               'ticks': [start, end]})
+            continue
+        times, rms, reference_rms, tolerance = activity_frames
+        row['source_bass_reference_rms'] = reference_rms
+        if not (float(times[0]) - tolerance <= sa < sb <= float(times[-1]) + tolerance):
             unresolved.append({'reason': 'changed_bass_outside_observed_source', 'ticks': [start, end]})
             continue
-        chroma = np.asarray(bass_features.chroma(sa, sb, POLICY['bass_low_midi'], POLICY['bass_high_midi']), dtype=float)
-        if chroma.shape != (12,) or not np.isfinite(chroma).all() or float(chroma.max()) <= 1e-9:
+        try:
+            frames = bass_features.window(sa, sb)
+            if not isinstance(frames, slice) or frames.step not in (None, 1):
+                raise ValueError('低音窗必须对应连续的音频帧。')
+            window_levels = rms[frames]
+            if not window_levels.size:
+                raise ValueError('低音窗没有可用的音频帧。')
+            window_times = times[frames]
+            if not np.any((window_times >= sa - tolerance) & (window_times <= sb + tolerance)):
+                raise ValueError('低音窗及允许的时间误差范围内没有音频帧。')
+            with np.errstate(over='raise', invalid='raise'):
+                window_rms = float(np.sqrt(np.mean(np.square(window_levels, dtype=float))))
+        except (AttributeError, IndexError, TypeError, ValueError, OverflowError, FloatingPointError) as exc:
+            unresolved.append({'reason': 'changed_bass_source_has_invalid_window_rms', 'detail': str(exc),
+                               'ticks': [start, end]})
+            continue
+        row['source_bass_window_rms'] = window_rms
+        if reference_rms <= 1e-9:
+            unresolved.append({'reason': 'changed_bass_source_has_all_zero_rms', 'ticks': [start, end]})
+            continue
+
+        active = (window_rms >= POLICY['minimum_window_rms']
+                  and window_rms >= reference_rms * POLICY['minimum_relative_rms'])
+        row['source_bass_active'] = active
+        try:
+            chroma = np.asarray(bass_features.chroma(sa, sb, POLICY['bass_low_midi'], POLICY['bass_high_midi']))
+        except (AttributeError, IndexError, TypeError, ValueError, OverflowError, FloatingPointError):
+            chroma = None
+        if (chroma is None or chroma.shape != (12,) or chroma.dtype.kind not in 'fiu'
+                or not np.isfinite(chroma).all() or np.any(chroma < 0)
+                or (active and float(chroma.max()) <= 1e-9)):
             unresolved.append({'reason': 'changed_bass_source_has_no_usable_pitch_evidence', 'ticks': [start, end]})
             continue
         result['source_features_used'] = True
-        peak = float(chroma.max())
-        old_support, new_support = float(chroma[old_pc] / peak), float(chroma[actual_pc] / peak)
-        conflict = old_support >= POLICY['old_relative_support_at_least'] and new_support < POLICY['new_relative_support_below']
+        if not active:
+            row['observation'] = 'source_bass_inactive_in_window'
+            continue
+        old_support, new_support, conflict = _relative_bass_support(chroma, old_pc, actual_pc)
         row.update(source_bass_chroma=list(map(float, chroma)),
                    old_bass_source_relative_support=old_support, new_bass_source_relative_support=new_support,
                    strongest_source_bass_pc=int(np.argmax(chroma)),
@@ -324,17 +401,21 @@ def assess_changed_bass_source(project, baseline_project, bass_features=None):
 
 def require_changed_bass_source(project, assessment):
     # 吉他编配规则闭环修复：新增交付硬门槛，不能复用旧音符摘要、旧来源或不同阈值的通过状态。
-    if not assessment or assessment.get('valid') is not True or assessment.get('status') != 'passed':
+    if not isinstance(assessment, dict) or assessment.get('valid') is not True or assessment.get('status') != 'passed':
         raise ValueError('原低音独立验收未通过，新增低音须复核，不能交付替换。')
-    # 吉他编配规则闭环修复：修改旧固定验收版本，物理身份策略升级后的旧flag必须失效。
-    # if assessment.get('version') != 1 or assessment.get('policy') != POLICY or not assessment.get('full_song_evaluated'):
-    # 慢拍单位与两曲最小修订：修改兼容旧音乐原样重放；新单位修订必须v3，后面的实际音乐与来源摘要仍逐一校验。
-    # if assessment.get('version') != POLICY['version'] or assessment.get('policy') != POLICY or not assessment.get('full_song_evaluated'):
-    current = assessment.get('version') == POLICY['version'] and assessment.get('policy') == POLICY
-    legacy = (assessment.get('version') == LEGACY_POLICY['version'] and assessment.get('policy') == LEGACY_POLICY
-              and not project.get('meter_unit_revision')
-              and not project.get('accepted_vocal_project', {}).get('meter_unit_correction'))
-    if not (current or legacy) or not assessment.get('full_song_evaluated'):
+    conflict_count = assessment.get('conflict_interval_count')
+    if (assessment.get('errors') != [] or assessment.get('unresolved') != []
+            or type(conflict_count) is not int or conflict_count != 0):
+        raise ValueError('原低音独立验收的通过状态与错误、待复核或冲突记录不一致。')
+    version, policy = assessment.get('version'), assessment.get('policy')
+    accepted_policies = {2: LEGACY_POLICY_V2, 3: LEGACY_POLICY_V3, 4: POLICY}
+    expected = accepted_policies.get(version) if type(version) is int else None
+    # 版本 2 只用于未经拍单位修订的旧工程。各版本都要求完整规则和全曲验收。
+    if (expected is None or not isinstance(policy, dict) or assessment.get('full_song_evaluated') is not True
+            or policy.keys() != expected.keys()
+            or any(type(policy[key]) is not type(value) or policy[key] != value for key, value in expected.items())
+            or (version == 2 and (project.get('meter_unit_revision')
+                                  or project.get('accepted_vocal_project', {}).get('meter_unit_correction')))):
         raise ValueError('原低音独立验收规则或全曲范围不完整。')
     if assessment.get('input_music_sha256') != source_bass_music_fingerprint(project):
         raise ValueError('原低音独立验收已失效：实际拍轴、吉他或和声已改变。')

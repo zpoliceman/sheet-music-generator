@@ -103,7 +103,7 @@ class FinalRhythmTests(unittest.TestCase):
             path = folder/'project.json'
             save_json(path,p)
             prepared = read_json(path)
-            fresh = finish_generated_file(path, folder)
+            fresh = finish_generated_file(path, folder,voice_policy_version='3.2')
             prepare_default_instrumentals(prepared, source_dir=folder)
             from guitar_voice_reduction import require_voice_plan
             self.assertTrue(require_voice_plan(fresh['shared_analysis'], fresh['accepted_vocal_project'],

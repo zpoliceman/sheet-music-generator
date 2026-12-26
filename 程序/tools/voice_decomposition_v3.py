@@ -8,7 +8,8 @@ import math
 import numpy as np
 import soundfile as sf
 
-from instrumental_entry_gate import _reopen_verified_leads, checked_path
+from instrumental_entry_gate import KINDS, _reopen_verified_leads, checked_path
+from instrumental_motifs_v33 import SLOT_TOLERANCE, arbitrate, detect_instrumental_motifs, foreground_windows
 from instrumental_onset_grid import nearest_onset_slot
 from polyphonic_ir_v3 import (
     MELODIC_FAMILIES, NON_PITCHED_FAMILIES, PAD_FAMILIES, PolyphonicNoteEvent, StereoAnalyzer,
@@ -244,6 +245,9 @@ def _reject_spikes(lead, inner, zones):
     line = sorted(lead, key=lambda n:n["start"])
     keep = []
     for i, n in enumerate(line):
+        if n.get("recovered_by") == "repeating_instrumental_motif" and n.get("rescue_verified"):
+            keep.append(n)
+            continue
         if (0 < i < len(line)-1 and len(n["views"]) == 1
                 and n["end"]-n["start"] <= .20 + 1.e-6):
             left, right = line[i-1], line[i+1]
@@ -260,6 +264,8 @@ def _reject_spikes(lead, inner, zones):
 
 
 def _sustain(previous, group, spec, following=()):
+    if any(n.get("recovered_by") == "repeating_instrumental_motif" and n.get("rescue_verified") for n in group):
+        return 0.
     if not previous or not hasattr(spec,"bandL") or not 21 <= previous["pitch"] <= 108:
         return 0.
     t = group[0]["start"]
@@ -455,7 +461,7 @@ def _phrase_lead(groups, spec, preferred_family, bars, clock):
     foreground = [[n for n in group if n["family"] in MELODIC_FAMILIES] for group in groups]
     inner = _inner_voice_evidence([group for group in foreground if group])
     repeated = _repeated_inner_line(groups, inner, bars, clock)
-    modern = getattr(spec,"voice_policy_version",None) == "3.2"
+    modern = getattr(spec,"voice_policy_version",None) in ("3.2", "3.3")
     supported = _foreground_support([g for g in foreground if g], bars, clock) if modern else set()
     solos = getattr(spec,"solo_ids",set())
     for index, group in enumerate(groups):
@@ -735,11 +741,11 @@ def _recover_stereo_lead(lead, opposite, events, spec, side, bars, clock, zones,
     return sorted(lead, key=lambda n: (n["start"], n["pitch"])), count_bp, count_motif
 
 
-def decompose_section_voices(events, spec, bars, clock, zones, *, allow_basic_pitch=True):
+def _base_voices(events, spec, bars, clock, zones, allow_basic_pitch, local_family=None):
     artifacts = [n for n in events if n["family"] in NON_PITCHED_FAMILIES or n.get("percussive_artifact")]
     events = [n for n in events if n["family"] not in NON_PITCHED_FAMILIES and not n.get("percussive_artifact")]
     bass = [n for n in events if n["family"] == "bass"]
-    modern = getattr(spec, "voice_policy_version", None) == "3.2"
+    modern = getattr(spec, "voice_policy_version", None) in ("3.2", "3.3")
     if modern:
         events = [dict(n) for n in events]
         _carry_release(events, spec)
@@ -764,9 +770,11 @@ def decompose_section_voices(events, spec, bars, clock, zones, *, allow_basic_pi
             mode, preferred = "unified_mixed", None
         else:
             mode, preferred = "sparse_pad", None
+        if local_family in MELODIC_FAMILIES:
+            preferred = local_family
         meta.update(mode=mode, side=None)
         pitched = [n for n in eligible if n["family"] in MELODIC_FAMILIES | PAD_FAMILIES]
-        if getattr(spec,"voice_policy_version",None) == "3.2":
+        if modern:
             spec.solo_ids = _pad_solos(events)
         lead, _ = extract_stream_skyline(pitched, spec=spec, preferred_family=preferred, zones=zones,
                                          bars=bars, clock=clock)
@@ -774,6 +782,50 @@ def decompose_section_voices(events, spec, bars, clock, zones, *, allow_basic_pi
     inner = [n for n in events if (n["start"], n["pitch"]) not in selected]
     return {"lead_voice": lead, "bass_voice": bass, "inner_voices": inner, "artifacts": artifacts,
             "stream_meta": meta}
+
+
+def decompose_section_voices(events, spec, bars, clock, zones, *, allow_basic_pitch=True, section=None,
+                             rescue_pool=()):
+    if getattr(spec, "voice_policy_version", None) != "3.3":
+        return _base_voices(events, spec, bars, clock, zones, allow_basic_pitch)
+    if not bars or clock is None or (section is not None and section["kind"] not in KINDS):
+        return dict(_base_voices(events, spec, bars, clock, zones, allow_basic_pitch), motif_voices=[])
+    if section is None:
+        section = dict(section_id="instrumental", kind="instrumental", start_tick=bars[0]["start_tick"],
+                       end_tick=bars[-1]["end_tick"], start_seconds=clock.seconds(bars[0]["start_tick"]),
+                       end_seconds=clock.seconds(bars[-1]["end_tick"]))
+    zones = zones or [section]
+    windows = foreground_windows(events, bars, clock, section)
+    motifs = detect_instrumental_motifs(events, bars, clock, section=section, zones=zones, spec=spec,
+                                         rescue_pool=rescue_pool)
+    # Preserve phrase continuity between confirmed instrument changes. String
+    # solos and motifs are adjudicated separately in each window, even within a run.
+    runs = [dict(section, free_source=None)]
+    for w in windows:
+        family = w["free_source"]
+        if family is None or runs[-1]["free_source"] == family:
+            continue
+        if runs[-1]["free_source"] is None:
+            runs[-1]["free_source"] = family
+        else:
+            runs[-1]["end_seconds"] = w["start_seconds"]
+            runs.append(dict(section, start_seconds=w["start_seconds"], free_source=family))
+    combined = {k: [] for k in ("lead_voice", "bass_voice", "inner_voices", "artifacts")}
+    modes = []
+    for run in runs:
+        rows = [n for n in events if not n.get("retained_for_motif") and in_intervals(n["start"], [run])]
+        local = _base_voices(rows, spec, bars, clock, zones, allow_basic_pitch,
+                             run["free_source"] if len(runs) > 1 else None)
+        for key in combined:
+            combined[key].extend(local[key])
+        modes.append(local["stream_meta"])
+        for window in windows:
+            if in_intervals(window["start_seconds"], [run]):
+                window["mode"] = local["stream_meta"]["mode"]
+    combined["stream_meta"] = (modes[0] if len(modes) == 1 else
+        dict(mode="local_foreground", was_stereo_split=any(m["was_stereo_split"] for m in modes)))
+    combined["inner_voices"].extend(n for n in events if n.get("retained_for_motif"))
+    return arbitrate(combined, events, rescue_pool, motifs, windows, clock)
 
 
 def _section_zones(gate, section):
@@ -797,6 +849,9 @@ def _section_zones(gate, section):
 def _verified_attack(note, spec, section_meta):
     if note.get("percussive_artifact") or not spec.valid:
         return False
+    if note.get("recovered_by") == "repeating_instrumental_motif":
+        return (note.get("rescue_verified") is True and note.get("acoustic_source") == "other"
+                and (note.get("drum_band_share") or 0.) < .45)
     if note.get("rescue_verified"):
         return True
     if note["family"] in PAD_FAMILIES and note.get("recovered_by") not in ("repeated_inner_line","solo_reed_string"):
@@ -920,7 +975,9 @@ def analyze_sections(bindings, sections, gate, clock, *, cache_dir=None, allow_b
                   cache_key=payload["key"] if payload else None,
                   cache_sha256=payload["cache_sha256"] if payload else None)
     frozen = {}
-    if voice_policy_version == "3.2" and strum_context:
+    if voice_policy_version == "3.3":
+        result["motif_voices"] = []
+    if voice_policy_version in ("3.2", "3.3") and strum_context:
         from instrumental_pure_strum import classify
         textures, score_bars, chords, manual = strum_context
         original = analyze_sections(bindings,sections,gate,clock,cache_dir=cache_dir,
@@ -937,7 +994,7 @@ def analyze_sections(bindings, sections, gate, clock, *, cache_dir=None, allow_b
     onset_zones = defaultdict(list)
     for zone in gate.get("allowed_onset_intervals", []):
         onset_zones[zone["section_id"]].append(zone)
-    sequence = 0
+    sequence = extra_sequence = 0
     for section in sections:
         section_id = section["section_id"]
         start, end = section["start_seconds"], section["end_seconds"]
@@ -963,38 +1020,46 @@ def analyze_sections(bindings, sections, gate, clock, *, cache_dir=None, allow_b
                    if n["bp_onset"] >= .42 and n["rise_dom"] >= .32 and n["rel_e"] >= .08
                    and in_intervals(n["start"], zones)]
         locked = frozen.get(section_id,{}).get("row",{}).get("is_pure_strum")
-        modern = voice_policy_version == "3.2" and not locked
-        spec.voice_policy_version = "3.2" if modern else "3.1"
+        modern = voice_policy_version in ("3.2", "3.3") and not locked
+        spec.voice_policy_version = voice_policy_version if modern else "3.1"
         events, rescue_pool = build_clean_events(raw, acoustics, return_rescue_pool=True,
                                                   voice_policy_version=spec.voice_policy_version)
         events = [n for n in events if max(n["e_l"], n["e_r"]) >= 1.e-5]
         local_bars = [bar for bar in bars if bar["start_tick"] < section["end_tick"]
                       and bar["end_tick"] > section["start_tick"]]
         voices = decompose_section_voices(events, spec, local_bars, clock, zones,
-                                          allow_basic_pitch=bool(payload and bp_available))
+                                          allow_basic_pitch=bool(payload and bp_available), section=section,
+                                          rescue_pool=rescue_pool)
+        motifs = voices.get("motif_voices", [])
+        motif_events = {(e["start_seconds"],e["pitch_midi"]):e for m in motifs for e in m["events"]}
+        def in_motif(n):
+            return any(m["start_tick"] <= clock.tick(n["start"]) + SLOT_TOLERANCE < m["end_tick"] for m in motifs)
         meta = voices["stream_meta"]
         result["stream_meta"][section_id] = meta
         lead = []
         for note in voices["lead_voice"]:
-            verified = _verified_attack(note, acoustics.at(note["start"]), meta)
+            local = next((w for w in meta.get("foreground_windows", ()) if in_intervals(note["start"], [w])), meta)
+            verified = _verified_attack(note, acoustics.at(note["start"]), local)
             if ((not modern or _single_attack(note, verified))
                     and (verified or in_intervals(note["start"], onset_zones[section_id]))):
                 lead.append({**note, "verified_attack": verified})
             else:
                 voices["inner_voices"].append(note)
         if not meta["was_stereo_split"]:
-            rescued, sparse = _sparse_measure_rescue(lead, voices["inner_voices"], rescue_pool,
+            pool = [n for n in rescue_pool if n.get("rescue_reason") != "motif_spectrum_only"]
+            inner = [n for n in voices["inner_voices"] if not n.get("retained_for_motif") and not n.get("motif_id")]
+            rescued, sparse = _sparse_measure_rescue(lead, inner, pool,
                                                      local_bars, clock, gate, section)
             if modern:
-                rescued = [n for n in rescued if _single_attack(n)]
+                rescued = [n for n in rescued if _single_attack(n) and not in_motif(n)]
             meta["sparse_measures"] = sparse
             promoted = {(n["start"], n["pitch"]) for n in rescued}
             lead.extend({**n, "verified_attack": _verified_attack(n, acoustics.at(n["start"]), meta)} for n in rescued)
             voices["inner_voices"] = [n for n in voices["inner_voices"] if (n["start"], n["pitch"]) not in promoted]
         if modern:
             lead = _reject_spikes(lead, voices["inner_voices"], zones)
-        if modern and not meta["was_stereo_split"] and meta["mode"] != "sparse_pad":
-            lead.extend(_acoustic_fill(lead,spec,clock,section,zones,local_bars,gate))
+        if modern and not meta["was_stereo_split"] and meta.get("free_voice_mode", meta["mode"]) != "sparse_pad":
+            lead.extend(n for n in _acoustic_fill(lead,spec,clock,section,zones,local_bars,gate) if not in_motif(n))
             lead = _merge_echoes(lead,spec)
         voices["lead_voice"] = lead
         result["section_status"][section_id] = "analyzed_active" if voices["lead_voice"] else "analyzed_empty"
@@ -1006,12 +1071,30 @@ def analyze_sections(bindings, sections, gate, clock, *, cache_dir=None, allow_b
             event = {**event, "end": min(event["end"], zone_end)}
             if event["end"] <= event["start"]:
                 continue
-            sequence += 1
-            row = PolyphonicNoteEvent.from_observation(f"poly_v3_{sequence:05}", event).to_dict()
-            row.update(section_id=section_id, section=section["kind"], stream_mode=meta["mode"])
+            if event.get("retained_for_motif") or event.get("rescue_reason") == "spectral_turn":
+                extra_sequence += 1
+                event_id = f"poly_v33_extra_{extra_sequence:05}"
+            else:
+                sequence += 1
+                event_id = f"poly_v3_{sequence:05}"
+            row = PolyphonicNoteEvent.from_observation(event_id, event).to_dict()
+            mode = next((w["mode"] for w in meta.get("foreground_windows", ())
+                         if in_intervals(event["start"], [w])), meta["mode"])
+            row.update(section_id=section_id, section=section["kind"], stream_mode=mode)
+            if event.get("motif_id"):
+                ref = motif_events[(event["start"], event["pitch"])]
+                ref.update(event_id=row["event_id"], end_seconds=row["end_seconds"])
+                row.update(stream_mode="repeating_instrumental_motif", verified_attack=True)
+                row.update({k:ref[k] for k in ("motif_id","phrase_id","motif_role","register_tier","beat_slot")})
             if voice == "lead_voice":
                 row["verified_attack"] = event["verified_attack"]
                 if row["verified_attack"]:
-                    result["verified_lead_attacks"].append(_verified_marker(event, section_id))
+                    marker = _verified_marker(event, section_id)
+                    if voice_policy_version == "3.3" and event.get("motif_id"):
+                        marker.update(motif_id=event["motif_id"], motif_role=event["motif_role"],
+                                      event_id=row["event_id"], verified_attack=True)
+                    result["verified_lead_attacks"].append(marker)
             result[voice].append(row)
+        if motifs:
+            result["motif_voices"].extend(motifs)
     return result

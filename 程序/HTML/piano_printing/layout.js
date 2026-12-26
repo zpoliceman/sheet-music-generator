@@ -176,7 +176,7 @@ function annotate(g,bars,stats) {
     }
     const lyricY=voiceBottom+4.75
     const chordY=Math.max(31.7,lyricY+5.9)
-    const labels=[], lyrics=[], chords=[], fingers=[], dynamics=[], sections=[], pedal=[], vocal=[]
+    const numbers=[], lyrics=[], chords=[], fingers=[], dynamics=[], sections=[], pedal=[], vocal=[]
     let pedalStart=bars[0].down?4:null
     let minL=0
     for(const [j,bar] of bars.entries()) {
@@ -212,7 +212,7 @@ function annotate(g,bars,stats) {
         }
         if(!j) {
             const num=label(g,String(bar.number),.4,5.2,9,'number',latin,600,'start')
-            labels.push(num)
+            numbers.push(num)
         }
         if(bar.section) sections.push({x:Math.max(j?bar.l+5:15,bar.l+5),text:bar.section})
         if(bar.dynamic) dynamics.push({x:first,text:bar.dynamic})
@@ -244,7 +244,6 @@ function annotate(g,bars,stats) {
         c.el.setAttribute('x',c.cx)
         if(Math.abs(c.cx-c.x)>2.5) stats.warnings.push([c.bar.number,'和弦横移',c.el.textContent,c.x,c.cx])
     }
-    for(const item of [...lyrics,...chords]) labels.push(item.el)
     for(const [i,item] of lyrics.entries()) {
         const next=lyrics[i+1], n=item.n
         const x=item.cx+item.width/2+.32
@@ -271,11 +270,20 @@ function annotate(g,bars,stats) {
         stats.warnings.push([bars[0].number,el.getAttribute('class'),el.textContent,r,
                              occupied.find(o=>overlap(o,r,.18))])
     }
-    for(const el of labels) {
-        const kind=el.getAttribute('class')
-        const ys=kind==='lyric'?[0,.5,1,1.5,2,-.4]:kind==='chordName'?[0,.6,-.5,1.2,1.8,2.4,-1,-1.6,-2.2,3]:[0]
-        reserve(el,(kind==='number'?[0,-.6,-1.3,-2,-2.7]:ys).map(y=>[0,y]))
+    function* chordOffsets({el,bar}) {
+        // Keep every existing vertical choice ahead of the spanning-tie fallbacks.
+        yield* [0,.6,-.5,1.2,1.8,2.4,-1,-1.6,-2.2,3].map(y=>[0,y])
+        for(const dy of [-2.8,-3.4,-4]) yield [0,dy]
+        const r=rect(el,row)
+        for(const dx of [1.2,2,2.8,3.6,-1.2,-2]) {
+            // Keep the entire shifted name, including accidentals, inside its measure.
+            if(r.l+dx<bar.l+.25 || r.r+dx>bar.r-.35) continue
+            for(const dy of [0,-.6,-1.2,-1.8,-2.4,.6,1.2]) yield [dx,dy]
+        }
     }
+    for(const el of numbers) reserve(el,[0,-.6,-1.3,-2,-2.7].map(y=>[0,y]))
+    for(const {el} of lyrics) reserve(el,[0,.5,1,1.5,2,-.4].map(y=>[0,y]))
+    for(const chord of chords) reserve(chord.el,chordOffsets(chord))
     for(const s of sections) {
         const el=label(g,s.text,clamp(s.x,12,175),5.3,9.5,'section',family,700)
         reserve(el,[0,3,-3,6,-6,9,-9,12,-12,16,-16].flatMap(x=>[0,-.9,-1.65].map(y=>[x,y])))

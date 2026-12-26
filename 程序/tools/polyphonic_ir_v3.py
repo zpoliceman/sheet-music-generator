@@ -431,6 +431,56 @@ class StereoAnalyzer:
         band = np.maximum(self.bandL[frames, pitch - 21], self.bandR[frames, pitch - 21])
         return bool(np.median(band) >= max(1.e-5, .08 * attack_energy))
 
+    def verify_motif_turn(self, seconds, pitch, stop):
+        """3.3 only. Resolve adjacent semitones in the original stereo samples."""
+        if (self.acoustic_source != "other" or not self.covers(seconds) or not 21 <= pitch <= 108
+                or stop - seconds < .09):
+            return None
+        end = min(stop, self._sample_end)
+        row = self.measure_note(seconds, pitch, end=end)
+        if ((row["drum_band_share"] or 0.) >= .45 or row["rise_dom"] < .42 or row["rel_e"] < .12
+                or max(row["e_l"], row["e_r"]) < 1.e-5):
+            return None
+        # The coarse pitch bands can share FFT bins. Require a resolved local maximum
+        # and a rise at that same frequency, not just a loud neighbouring note.
+        size = round(self.sr * min(.16, end - seconds))
+        center = round((seconds - self.t0) * self.sr)
+        if size < .09 * self.sr or center < size or center + size > len(self.y):
+            return None
+        nfft = 1 << (size.bit_length() + 2)
+        window = np.hanning(size)[:, None]
+        def spectrum(at):
+            return np.abs(np.fft.rfft(self.y[at:at + size] * window, nfft, axis=0)).max(axis=1)
+        after = spectrum(center)
+        before = spectrum(center - size)
+        target = 440 * 2 ** ((pitch - 69) / 12) * nfft / self.sr
+        lo, hi = max(1, math.floor(target / 1.06)), min(len(after) - 1, math.ceil(target * 1.06))
+        if hi <= lo:
+            return None
+        peak = lo + int(np.argmax(after[lo:hi + 1]))
+        error = 12 * math.log2(peak / target)
+        growth = 1 - float(before[lo:hi + 1].max() / max(after[peak], 1.e-9))
+        if (abs(error) > .40 or growth < .30 or after[peak] <= max(after[lo], after[hi]) * 1.25):
+            return None
+        # A growing, stronger fundamental can explain this peak as a partial.
+        # Check its narrow band here instead of using overlapping coarse low bins.
+        for divisor in (2, 3, 4):
+            lower = peak / divisor
+            band = slice(max(1, math.floor(lower * .98)), math.ceil(lower * 1.02) + 1)
+            power = after[band].max()
+            if power >= after[peak] and before[band].max() < .70 * power:
+                return None
+        # A recovered pitch ends at its observed release or the next beat, whichever comes first.
+        bounds = self._bounds(seconds, end)
+        envelope = np.maximum(self.bandL[bounds, pitch - 21], self.bandR[bounds, pitch - 21])
+        crest = int(np.argmax(envelope[:max(1, round(size / FFT_HOP))]))
+        quiet = envelope < .20 * envelope[crest]
+        release = np.flatnonzero(quiet[crest:-1] & quiet[crest + 1:])
+        if len(release):
+            end = min(end, float(self.times[bounds.start + crest + release[0]]))
+        return dict(row, spectral_rise=round(growth, 4), peak_error_semitones=round(error, 4),
+                    spectral_end=end)
+
     def has_local_reattack(self, seconds, pitch, side):
         """Check for a pitch-specific valley immediately before a renewed rise."""
         if not self.covers(seconds) or not 21 <= pitch <= 108:
@@ -642,6 +692,13 @@ def build_clean_events(observations, spec, rest_intervals=(), *, return_rescue_p
             continue
         duration = row["end"] - row["start"]
         short_pad = row["family"] in PAD_FAMILIES and duration < .16 and (row["rise_dom"] < .55 or len(row["views"]) == 1)
+        if (voice_policy_version == "3.3" and short_pad and row.get("acoustic_source") == "other"
+                and sum(v.startswith("other_") for v in row["views"]) >= 2
+                and row["rise_dom"] >= .35 and row["rel_e"] >= .20 and (row.get("drum_band_share") or 0.) < .45):
+            # Preserve acoustic evidence without feeding extra chord fragments
+            # into the legacy repeated-inner-line search.
+            row["retained_for_motif"] = True
+            short_pad = False
         side = {"other_soft_l": ("rise_l", -1.), "other_soft_r": ("rise_r", 1.)}.get(
             next(iter(row["views"]))) if len(row["views"]) == 1 else None
         side_rejected = side and (side[1] * row["pan"] < -.05 or row[side[0]] < .30)
@@ -651,6 +708,8 @@ def build_clean_events(observations, spec, rest_intervals=(), *, return_rescue_p
                     rescue_pool.append({**row, "rescue_reason": "near_threshold_side"})
                 elif short_pad and (row["rise_dom"] >= .22 or len(row["views"]) >= 2):
                     rescue_pool.append({**row, "rescue_reason": "short_pad_attack"})
+                elif voice_policy_version == "3.3" and row.get("acoustic_source") == "other":
+                    rescue_pool.append({**row, "rescue_reason": "motif_spectrum_only"})
             continue
         cleaned.append(row)
         by_pitch[row["pitch"]].append(row)
@@ -667,7 +726,7 @@ def build_clean_events(observations, spec, rest_intervals=(), *, return_rescue_p
     def order(row):
         return row["start"], row["pitch"]
 
-    if voice_policy_version == "3.2":
+    if voice_policy_version in ("3.2", "3.3"):
         kept = defaultdict(list)
 
         def partial(row):
@@ -690,7 +749,10 @@ def build_clean_events(observations, spec, rest_intervals=(), *, return_rescue_p
             if not row["percussive_artifact"] and row["family"] not in NON_PITCHED_FAMILIES:
                 if partial(row):
                     continue
-                kept[row["pitch"]].append(row)
+                # A candidate held only for motif review cannot suppress a
+                # previously independent upper voice as a presumed harmonic.
+                if not row.get("retained_for_motif"):
+                    kept[row["pitch"]].append(row)
             events.append(row)
         events.sort(key=order)
         if return_rescue_pool:

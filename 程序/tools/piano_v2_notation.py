@@ -218,6 +218,9 @@ def vocal_events(source):
                 group[j]['lyric'] = dict(group[j]['lyric'], text=parts[i] if j == a else None,
                                          extend=extend, syllabic=('begin' if not i else 'end'
                                          if i+1 == len(parts) else 'middle') if j == a else None)
+    if 'vocal_cleanup_v38' in v:
+        from vocal_cleanup_v38 import verify_music
+        verify_music(v,dict(v,events=rows))
     return rows
 
 

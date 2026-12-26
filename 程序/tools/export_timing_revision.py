@@ -56,7 +56,8 @@ def local_view(project, measure, instrument=None):
                         'initial_pickup_measure': False, 'measure_number_offset': 0},
              'notation': deepcopy(voice['notation']),
              'events': shift_rows([e for e in voice['events'] if e['measure'] == vocal_measure], start),
-             'tempo_events': [{**t, 'tick': t['tick'] - start} for t in voice['tempo_events'] if start <= t['tick'] < end]}
+             'tempo_events': [{**t, 'tick': t['tick'] - start}
+                              for t in voice.get('tempo_events', ()) if start <= t['tick'] < end]}
     if vocal_measure is None:
         # Instrument-only measures preceding the reviewed vocal grid still need
         # a rest in the singer's printed staff. The accepted voice stays intact.
@@ -84,9 +85,21 @@ def local_view(project, measure, instrument=None):
     arrangement['notes'] = shift_rows([n for n in arrangement['notes'] if n['start_tick'] < end and n['end_tick'] > start], start)
     for field in ('pedal', 'notation_regions', 'fingering_diagrams'):
         arrangement[field] = shift_rows(arrangement.get(field, []), start)
-    # 4/4可选右手与实时谱面试听：新增局部XML动作采用同一原始小节偏移，固定ID及完整音符不改。
-    if arrangement.get('selected_pattern_actions'):
-        arrangement['selected_pattern_actions'] = shift_rows(arrangement['selected_pattern_actions'], start)
+    # 手选区间可能从上一小节开始，先在全曲坐标处理覆盖，再按实际起音归入小节。
+    if instrument == 'guitar':
+        defaults = arrangement.get('default_pattern_actions', ())
+        selected = arrangement.get('selected_pattern_actions', ())
+        if defaults and selected:
+            from guitar_performance_actions import effective_actions
+            manual_ids = {e['id'] for e in selected}
+            defaults = [e for e in effective_actions(project['arrangements'][instrument])
+                        if e['id'] not in manual_ids]
+        for field, actions in (('default_pattern_actions', defaults), ('selected_pattern_actions', selected)):
+            if field in arrangement:
+                arrangement[field] = shift_rows([e for e in actions if start <= e['start_tick'] < end], start)
+        # Technique links use the complete arrangement and are written after
+        # joining the fragments from every measure.
+        arrangement['_local_pattern_actions'] = True
     # 4/4可选右手与实时谱面试听：新增自然释放投影同样平移到局部XML坐标，原实际音值保留在工程。
     if arrangement.get('natural_release_notation'):
         arrangement['natural_release_notation']=[{**p,'actual_end_tick':p['actual_end_tick']-start,
@@ -115,9 +128,15 @@ def build_xml(project, instrument=None):
     # timeline = project['accepted_vocal_project']['timing']['measure_timeline']
     timeline = measure_timeline(project)
     root = None
+    fragment_map = {}
     for measure in timeline:
         voice, shared, arrangement = local_view(project, measure, instrument)
-        piece = score.build_musicxml(voice) if instrument is None else export.build_musicxml(shared, voice, arrangement)[0]
+        if instrument is None:
+            piece = score.build_musicxml(voice)
+        else:
+            piece, fragments = export.build_musicxml(shared, voice, arrangement)
+            if instrument == 'guitar':
+                fragment_map.update((f"m{measure['number']}_{fragment}", ident) for fragment, ident in fragments.items())
         if root is None:
             root = deepcopy(piece)
             root.find('part').clear()
@@ -155,6 +174,7 @@ def build_xml(project, instrument=None):
                     node.insert(1, direction)
         # 最小拍轴与词音伴奏修复：修改对外小节号，原内部编号保留；弱起编号0，正文从1起，简谱和钢琴显示一致。
         # node.set('number', str(measure['number']))
+        prefix = f"m{measure['number']}_"
         node.set('number', str(measure['number'] - int(timeline[0]['pickup'])))
         node.set('text', '引子' if measure.get('unmetered_intro') else '弱起' if measure['pickup'] else str(measure['number'] - int(timeline[0]['pickup'])))
         if measure['pickup']:
@@ -164,7 +184,7 @@ def build_xml(project, instrument=None):
         node.find('attributes/time/beat-type').text = str(unit)
         for item in node.iter():
             if item.get('id'):
-                item.set('id', f"m{measure['number']}_" + item.get('id'))
+                item.set('id', prefix + item.get('id'))
         for direction in list(node.findall('direction')):
             words = direction.find('direction-type/words')
             # 最小拍轴与词音伴奏修复：修改隐藏速度字样的操作，原删整段式保留；声音速度必须完整留下。
@@ -199,6 +219,10 @@ def build_xml(project, instrument=None):
                 previous_attributes[key] = value
         if not len(attrs):
             measure.remove(attrs)
+    if instrument == 'guitar':
+        from guitar_pattern_performance import add_xml_techniques
+
+        add_xml_techniques(root, project['arrangements']['guitar'], fragment_map)
     return root
 
 
@@ -242,13 +266,17 @@ def svg_node(parent, kind, text=None, **attrs):
 
 
 def draw_tab_rhythm(tab_root, track, measure, attacks, x, explicit):
+    from default_guitar_song_plan_v26 import fine_picking_ticks
+
     start, end = measure['start_tick'], measure['end_tick']
     connected = {t['from_note_id'] for t in track.get('instrumental_techniques', ())}
     beat_length = beat_ticks(measure['meter'])
     origin = beat_origin(start, end, beat_length, measure.get('pickup'))
     rhythms = []
+    fine = fine_picking_ticks(track)
     for tick, length in rhythm_events(track, start, end, attacks, measure['meter'], measure.get('pickup'), explicit):
-        if length < 15 or (length < 120 and not measure.get('listening_rebarred')):
+        verified_fine = length==60 and (tick in fine or tick+60<end and tick+60 in fine)
+        if length < 15 or (length < 120 and not measure.get('listening_rebarred') and not verified_fine):
             raise ValueError('吉他真实音值短于十六分，拒绝用少画连梁掩盖：' + str((measure['number'], tick, length)))
         flags, dots = rhythm_symbol(length)
         at = x(tick)
@@ -280,6 +308,38 @@ def draw_tab_rhythm(tab_root, track, measure, attacks, x, explicit):
                  **{'class': 'tab-rhythm-beam' if other is not None else 'tab-rhythm-hook'})
 
 
+_DIAGRAM_SPACING = 72
+
+
+def _strum_chart_ranges(track, guide):
+    """按实际生效的扫弦起音找必画指型，手选覆盖的默认动作不参与。"""
+    from bisect import bisect_left
+    from guitar_performance_actions import effective_actions
+    ticks = [e['start_tick'] for e in effective_actions(track) if e['kind'] == 'strum']
+    if not ticks:
+        return []
+    if guide is None:
+        spans = [(d['start_tick'], d['end_tick']) for d in track.get('fingering_diagrams', ())]
+    else:
+        # 编辑器沿用前一张相同的连续指型。后半段有扫弦时，首张也必须留位。
+        spans = []
+        prior = None
+        for span in guide['spans']:
+            a = span['start']
+            if prior and prior['end'] == a and prior['shape'] == span['shape'] and not span['changed']:
+                a = spans.pop()[0]
+            spans.append((a, span['end']))
+            prior = span
+    return [(a, b, ticks[bisect_left(ticks, a):bisect_left(ticks, b)]) for a, b in spans
+            if bisect_left(ticks, a) < bisect_left(ticks, b)]
+
+
+def _strum_columns(ranges, measure, guide):
+    a, b = measure['start_tick'], measure['end_tick']
+    return sorted({max(start, a) - a for start, end, ticks in ranges
+                   if start < b and end > a and (guide is not None or any(a <= t < b for t in ticks))})
+
+
 # 吉他编配规则闭环修复：修改单遍接口，原接口保留；同段各遍沿同一真实时间列叠人声。
 # def render_row(project, measures, guitar=False):
 def render_row(project, measures, guitar=False, vocal_measures=None, guide_charts=None):
@@ -288,23 +348,36 @@ def render_row(project, measures, guitar=False, vocal_measures=None, guide_chart
     explicit = verified_attack_durations(project['arrangements']['guitar']) if guitar else {}
     if guitar:
         from guitar_performance_actions import effective_techniques, technique_endpoint_note_ids
-        from guitar_technique_notation import technique_group
+        from guitar_technique_notation import reanchor_techniques, technique_group
         techniques = effective_techniques(project['arrangements']['guitar'])
         endpoints = technique_endpoint_note_ids(project['arrangements']['guitar'])
+        strum_ranges = _strum_chart_ranges(project['arrangements']['guitar'], guide_charts)
     # 吉他编配规则闭环修复：新增各遍共用留白，伴奏仅绘一次，允许人声／歌词细节不同。
     from guitar_repeat_score import union_cells
     from guitar_time_alignment import annotate_vocal_glyphs
     layers = vocal_measures or [measures]
     extra = (len(layers) - 1) * 190 if guitar else 0
     for column, measure in enumerate(measures):
-        voice, shared, arrangement = local_view(project, measure, 'guitar')
+        voice, _, arrangement = local_view(project, measure, 'guitar' if guitar else None)
         # 吉他编配规则闭环修复：修改旧单层布局，保留旧式并联合所有遍次的真实字形空间。
         # scene = export.vocal_row(voice, 1, 1)
         # scene = export.joint_guitar_layout(scene, arrangement if guitar else {'notes': []}, voice['statistics']['bar_ticks'], 1, 1)
-        scenes = [export.vocal_row(local_view(project, layer[column])[0], 1, 1) for layer in layers]
-        drawing = arrangement if guitar else {'notes': []}
-        drawing = {**drawing, '_repeat_cells': union_cells(scenes, drawing, voice['statistics']['bar_ticks'], [])}
-        scenes = [export.joint_guitar_layout(scene, drawing, voice['statistics']['bar_ticks'], 1, 1) for scene in scenes]
+        def layout(markers):
+            scenes = [export.vocal_row(voice if not guitar and layer[column] is measure
+                                       else local_view(project, layer[column])[0], 1, 1) for layer in layers]
+            drawing = arrangement if guitar else {'notes': []}
+            length = voice['statistics']['bar_ticks']
+            drawing = {**drawing, '_repeat_cells': union_cells(scenes, drawing, length, markers)}
+            return [export.joint_guitar_layout(scene, drawing, length, 1, 1) for scene in scenes]
+
+        scenes = layout([])
+        if guitar and strum_ranges:
+            # 相邻两次换把都有扫弦时，给各遍同一时间列一起扩宽，箭头仍对齐符干与人声。
+            columns = [_strum_columns(strum_ranges, layer[column], guide_charts) for layer in layers]
+            positions = scenes[0].measure_boxes[1]
+            if any(export.tick_x(positions, b) - export.tick_x(positions, a) < _DIAGRAM_SPACING
+                   for ticks in columns for a, b in zip(ticks, ticks[1:])):
+                scenes = layout([{'draw_tick': t} for t in sorted({t for ticks in columns for t in ticks})])
         scene = scenes[0]
         box = scene.measure_boxes[1]
         width = box['width'] + 26
@@ -411,11 +484,17 @@ def render_row(project, measures, guitar=False, vocal_measures=None, guide_chart
                 diagrams.append(diagram)
         # 最小拍轴与词音伴奏修复：新增只显示确实使用的图式，邻近图空间不足时保持名字并将完整图放到附表。
         previous_x = -1000
+        required = [x(start + t) for t in _strum_columns(strum_ranges, measure, guide_charts)]
+
+        def has_room(cx, previous):
+            # 非扫弦图可退为和弦名。先为紧随其后的扫弦保留完整网格。
+            return cx - previous >= _DIAGRAM_SPACING and not any(0 < pos - cx < _DIAGRAM_SPACING
+                                                                  for pos in required)
         # 保音持续按弦与整句八度衔接：新增实际可见图式表；空间不足仅有名称的图式不能让TAB继续写无法解释的x。
         visible_diagrams = []
         for chart in diagrams:
             cx = x(chart['draw_tick'])
-            if cx - previous_x >= 72:
+            if has_room(cx, previous_x):
                 root.append(draw_diagram(chart, cx))
                 previous_x = cx
                 visible_diagrams.append(chart)
@@ -435,7 +514,7 @@ def render_row(project, measures, guitar=False, vocal_measures=None, guide_chart
                     continue
                 cx = x(max(start, tick))
                 chart = ET.fromstring(guide_charts['templates'][span['shape']])
-                if cx - previous_reference_x >= 72:
+                if has_room(cx, previous_reference_x):
                     reference_visible[tick] = chart
                     chart.set('id', f"time_diagram_{measure['number']}_{max(start,tick)-start}")
                     chart.set('transform', f'translate({cx:g},0)')
@@ -513,6 +592,7 @@ def render_row(project, measures, guitar=False, vocal_measures=None, guide_chart
             if start <= event['start_tick'] < end:
                 tab_root.append(technique_group(event, x(event['start_tick']), x(event['target_tick']),
                                                 337 + (event['string']-1)*18))
+        reanchor_techniques(tab_root, viewport=(0, -extra, total_width + 15, height - extra))
     return ET.tostring(root, encoding='unicode')
 
 
@@ -837,6 +917,13 @@ def _export_project_revision(project, output, instruments=None, preserve_audio_f
     # 最小拍轴与词音伴奏修复：新增统一试听增益，分离原唱允许浮点峰值大于1，写16bit前不能截掉瞬态；原始文件保持。
     voice_scale = min(1., WAV_CEILING / max(1e-9, float(np.max(abs(original_voice)))))
     original_voice *= voice_scale
+    if 'vocal_cleanup_v38' in voice:
+        from vocal_cleanup_v38 import audition, verify_music
+        verify_music(voice)
+        solo_voice = audition(original_voice,22050,0.,voice)
+        preserve_audio_from = None
+    else:
+        solo_voice = original_voice
     alignment = {'sample_rate': 22050, 'source_sha256': source['sha256'], 'frames': len(original_voice),
                  'origin_song_seconds': 0., 'channels': original_voice.shape[1], 'duration_seconds': duration,
                  'placement': placement, 'voice_scale': voice_scale, 'vocal_kind': 'original_separated_singer_audio'}
@@ -847,8 +934,8 @@ def _export_project_revision(project, output, instruments=None, preserve_audio_f
     # write_ogg(audio / 'original_vocals.ogg', original_voice, 22050)
     # score.save_json(audio / 'vocal_alignment.json', alignment)
     if preserve_audio_from is None:
-        sf.write(audio / 'original_vocals.wav', original_voice, 22050, subtype='PCM_16')
-        write_ogg(audio / 'original_vocals.ogg', original_voice, 22050)
+        sf.write(audio / 'original_vocals.wav', solo_voice, 22050, subtype='PCM_16')
+        write_ogg(audio / 'original_vocals.ogg', solo_voice, 22050)
         score.save_json(audio / 'vocal_alignment.json', alignment)
     else:
         shutil.copytree(preserve_audio_from/'audio',audio,dirs_exist_ok=True)
@@ -864,6 +951,11 @@ def _export_project_revision(project, output, instruments=None, preserve_audio_f
         is_voice = instrument == 'vocal'
         xml = build_xml(project, None if is_voice else instrument)
         check = inspect_xml(xml, timeline, None if is_voice else instrument)
+        if instrument == 'guitar':
+            from guitar_pattern_performance import validate_xml_techniques
+
+            if not validate_xml_techniques(xml, project['arrangements']['guitar'])['valid']:
+                raise ValueError('MusicXML 的击勾滑弦与实际演奏端点不符')
         if not check['valid']:
             raise ValueError('实际小节XML时值校验失败：' + str((instrument, check['errors'][:8])))
         ET.indent(xml)
@@ -879,8 +971,8 @@ def _export_project_revision(project, output, instruments=None, preserve_audio_f
                 raise ValueError('简谱MIDI实际音符读回失败：'+str(check['midi']['errors']))
             # 最小拍轴与词音伴奏修复：修改旋律试听使用实际发声区间，原记谱时值式保留；声母记谱连贯不填造发声。
             # arrangement = {'instrument': 'piano', 'notes': [{**n, 'velocity': 80, 'hand': 'right'} for n in voice['quantized_notes']], 'pedal': []}
-            arrangement = {'instrument': 'piano', 'notes': [{**n, 'start_tick': n['playback_start_tick'], 'end_tick': n['playback_end_tick'],
-                                                           'velocity': 80, 'hand': 'right'} for n in voice['quantized_notes']], 'pedal': []}
+            from score_audio_delivery import melody_preview
+            arrangement = melody_preview(voice)
         else:
             arrangement = project['arrangements'][instrument]
             export.write_midi(folder / 'score.mid', arrangement, voice)
@@ -1243,8 +1335,10 @@ def refresh_original_singer(project_path, output):
     meta = {'sample_rate': 22050, 'source_sha256': source['sha256'], 'frames': len(samples), 'channels': samples.shape[1],
             'duration_seconds': duration, 'origin_song_seconds': 0., 'voice_scale': scale,
             'placement': placement, 'vocal_kind': 'original_separated_singer_audio'}
-    sf.write(output / 'audio/original_vocals.wav', samples, 22050, subtype='PCM_16')
-    write_ogg(output / 'audio/original_vocals.ogg', samples, 22050)
+    from vocal_cleanup_v38 import audition
+    solo_voice = audition(samples,22050,0.,project['accepted_vocal_project'])
+    sf.write(output / 'audio/original_vocals.wav', solo_voice, 22050, subtype='PCM_16')
+    write_ogg(output / 'audio/original_vocals.ogg', solo_voice, 22050)
     score.save_json(output / 'audio/vocal_alignment.json', meta)
     # 吉他编配规则闭环修复：修改只刷新实际交付声部，原全部式保留。
     # for instrument in project['arrangements']:

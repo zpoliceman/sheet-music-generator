@@ -37,11 +37,15 @@ def prepare(path):
     p,route = load_source(path)
     voice = p['accepted_vocal_project']
     native = voice['timing'].get('measure_timeline',[])
+    if p.get('instrumental_arrangement_v2',{}).get('pure_strum_policy_version') in (3,4):
+        return p,route,dict(source_dir=None,repeat_plan=route,offline_replay=True,
+                            bound_evidence=p['instrumental_arrangement_v2']['replay']['evidence']),None
     p['shared_analysis'] = refresh_shared(p['shared_analysis'],voice,print_cache_dirs(path.parent))
     harmonic = replay_evidence(p['shared_analysis'],voice)
     project_score(p)
     apply_decisions(p)
-    options = dict(source_dir=path.parent,repeat_plan={**(route or {}),'instrumental_source_timeline':native})
+    options = dict(source_dir=path.parent,voice_policy_version='3.2',
+                   repeat_plan={**(route or {}),'instrumental_source_timeline':native})
     return p,route,options,harmonic
 
 
@@ -71,12 +75,23 @@ def verify_actions(p):
         grip = require_printed(h['shape_name'],[(i,h['frets'].get(str(i),-1)) for i in range(1,7)],t)
         assert h['grip_id']==grip['id']
         fingers = approved_fingering(grip)['fingers']
-        order = sweep_strings(h['frets'],'DA' if e['direction']=='down' else 'UH')
+        if report.get('pure_strum_policy_version') in (3,4):
+            order = sorted((int(s) for s,f in h['frets'].items() if f>=0),reverse=e['direction']=='down')
+        else:
+            order = sweep_strings(h['frets'],'DA' if e['direction']=='down' else 'UH')
         assert len(e['strings'])>=2 and order[:len(e['strings'])]==e['strings']
         for i,nid in enumerate(e['note_ids']):
             n = played[nid]
             tick,s = n['start_tick'],n['string']
-            assert tick==t+4*i and n['end_tick']==last and last-tick>=120
+            if report.get('pure_strum_policy_version') in (3,4):
+                offset = 4*abs(s-e['strings'][0])
+                logical = next(n for n in g['notes'] if n['id']==nid)
+                assert last-t>=120 and logical['start_tick']==t and logical['end_tick']-t>=120
+                assert tick==t+offset and n['end_tick']==logical['end_tick'] and n['end_tick']-tick>=120-offset
+                assert last<=n['end_tick']<=b['start_tick']+h['end_at']
+                assert any(in_section(n,r) and r['section_id']==e['section_id'] for r in gate['allowed_onset_intervals'])
+            else:
+                assert tick==t+4*i and n['end_tick']==last and last-tick>=120
             assert n['fret']==h['frets'][str(s)] and n['finger']==fingers.get(str(s),0)
             assert n['pitch_midi']==TUNING[s]+h['capo']+n['fret']
             assert any(in_section(n,r) and r['section_id']==e['section_id'] for r in gate['texture_onset_intervals'])
@@ -95,7 +110,14 @@ def inspect(song,path,base):
     g = p['arrangements']['guitar']
     report = p['instrumental_arrangement_v2']
     evidence = report['replay']['evidence']
-    if base:
+    if report.get('pure_strum_policy_version') in (3,4):
+        prior,_ = replay_final_project(p['shared_analysis'],p['accepted_vocal_project'],g)
+        before = prior['arrangements']['guitar']
+        leads = [dict(n,role='instrumental_melody') for n in report['pre_classification_leads']
+                 if not n['frozen'] and any(s['section_id']==n['section_id'] for s in report['pure_strum_sections'])]
+        old = dict(notes=before['notes']+leads,
+                   actions=[e for e in before['default_pattern_actions'] if e['pattern_id']!=PATTERN])
+    elif base:
         old = json.loads(base.read_bytes())
         assert old['song']==song
     else:

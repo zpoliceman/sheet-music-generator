@@ -165,8 +165,11 @@ class _Replay:
                            "重排前一组指法或提前松开保持音")
         else:
             direction = -1 if hand == "right" else 1
-            implied = [self.xyz[i][0] - direction * radius * REACH[self.down[i]["finger"]] for i in keys]
-            palm = max(max(xs) - radius, min(min(xs) + radius, sum(implied) / len(implied)))
+            # Independently replay the stored low-to-high addition order.
+            total = 0.0
+            for i in keys:
+                total += self.xyz[i][0] - direction * radius * REACH[self.down[i]["finger"]]
+            palm = max(max(xs) - radius, min(min(xs) + radius, total / len(keys)))
         for i in new:
             x = self.down[i].get("palm_x_mm", palm)
             if type(x) not in (int, float) or not isfinite(x) or abs(x - palm) > 1e-6:

@@ -252,17 +252,22 @@ def separate_audio(model, audio_path: Path, output_dir: Path) -> dict:
 
 # 兼容性与样曲验证：命令行区分环境检查、权重准备和真实音频推理。
 def main() -> int:
+    from separation_v2 import POLICY_V1, POLICY_V2, SUPPORTED_POLICIES
+
     global REPORT  # 兼容性与样曲验证：短片段与整首使用各自报告路径，保留独立证据。
     parser = argparse.ArgumentParser(description="项目内隔离 GPU 与 Demucs 基线验证")
     parser.add_argument("--prepare-demucs", action="store_true")
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--report", type=Path, default=REPORT)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "artifacts" / "demucs_baseline")
+    parser.add_argument("--separation-policy", choices=SUPPORTED_POLICIES, default=POLICY_V1)
     args = parser.parse_args()
     REPORT = args.report.resolve()
     report = {"checked_at_local": time.strftime("%Y-%m-%d %H:%M:%S"), "project_root": str(ROOT),
               "python": {"version": platform.python_version(), "executable": sys.executable,
                          "prefix": sys.prefix, "base_prefix": sys.base_prefix}, "packages": {}, "checks": {}}
+    if args.separation_policy == POLICY_V2:
+        report["separation_policy"] = POLICY_V2
     # 兼容性与样曲验证：修改；uv 为独立工具，避免按 Python 包误报为未安装。
     # for name in ("torch", "torchaudio", "demucs", "numpy", "soundfile", "librosa", "uv"):
     for name in ("torch", "torchaudio", "demucs", "numpy", "soundfile", "librosa"):
@@ -280,6 +285,21 @@ def main() -> int:
     gpu = timed_check(report, "cuda_tensor_fft_conv", check_gpu)
     if gpu["status"] != "passed":
         return 1
+    if args.separation_policy == POLICY_V2:
+        from separation_v2 import load_offline_demucs, separate_roformer_htdemucs_v2, verify_demucs_weights
+        if args.audio:
+            result = timed_check(report, "demucs_short_inference",
+                                 lambda: separate_roformer_htdemucs_v2(args.audio, args.output_dir))
+            return int(result["status"] != "passed")
+        if args.prepare_demucs:
+            def prepare_offline():
+                bag, weights = verify_demucs_weights()
+                model = load_offline_demucs(bag, weights)
+                return {"model": "htdemucs", "sources": list(model.sources), "weights": weights,
+                        "samplerate": model.samplerate, "audio_channels": model.audio_channels}
+            result = timed_check(report, "demucs_model_load", prepare_offline)
+            return int(result["status"] != "passed")
+        return 0
     if args.prepare_demucs or args.audio:
         model = prepare_demucs(report)
         if model is None:
